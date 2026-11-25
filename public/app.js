@@ -740,12 +740,16 @@ function openIdentity(employeeId) {
 /** Fiche d'une identité : informations, comptes (avec leurs actions) et contrats. */
 async function identityDetail(employeeId) {
   const id = encodeURIComponent(employeeId);
-  const [identity, accountTypes, accounts, contractTypes, contracts] = await Promise.all([
+  const [identity, accountTypes, accounts, contractTypes, contracts, assignments, rights, activities, roles] = await Promise.all([
     api('im', 'GET', `/identities/${id}`),
     api('im', 'GET', '/account-types'),
     api('im', 'GET', `/identities/${id}/accounts`),
     api('im', 'GET', '/contract-types'),
     api('im', 'GET', `/identities/${id}/contracts`),
+    api('im', 'GET', `/identities/${id}/assignments`),
+    api('im', 'GET', `/identities/${id}/rights`),
+    api('im', 'GET', '/activities'),
+    api('im', 'GET', '/roles'),
   ]);
   const typeByName = new Map(accountTypes.map((t) => [t.name, t]));
   const name = [identity.firstName, identity.lastName].filter(Boolean).join(' ');
@@ -787,6 +791,7 @@ async function identityDetail(employeeId) {
     h('p', { class: 'empty' }, [name, identity.email].filter(Boolean).join(' \u00b7 ') || 'Sans nom ni e-mail.'),
     accountsCard,
     contractsCard,
+    rightsCard(identity, contracts, assignments, rights, activities, roles, accountTypes.filter((t) => t.kind === 'USER')),
   );
 }
 
@@ -851,6 +856,236 @@ async function typesView() {
   );
 }
 
+// --- Vues : rôles et activités (écriture réservée aux administrateurs) -------------------------
+
+/** Les rôles et activités peuvent porter des droits TIER0 : seuls les administrateurs les modifient. */
+const isAdmin = () => session.roles.includes('ARC_ADMIN');
+
+/** Une ligne par élément, colonnes séparées par « | » ; les lignes vides sont ignorées. */
+function parseLines(text, columns, label) {
+  return text.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+    const parts = line.split('|').map((p) => p.trim());
+    if (parts.length !== columns.length || parts.some((p) => !p)) {
+      throw new Error(`Ligne invalide « ${line} » : ${label}.`);
+    }
+    return Object.fromEntries(columns.map((c, i) => [c, parts[i]]));
+  });
+}
+
+const formatLines = (items, columns) => (items || []).map((item) => columns.map((c) => item[c]).join(' | ')).join('\n');
+
+const ENTITLEMENT_COLUMNS = ['system', 'name'];
+const LINE_COLUMNS = ['role', 'accountType'];
+
+/** Formulaire de création ou de modification (si `existing`) d'un rôle. */
+function roleForm(existing) {
+  const scope = h('select', { name: 'scope' }, SCOPES.map((s) => h('option', { value: s, selected: s === (existing ? existing.scope : 'TIER2') }, s)));
+  const form = h('form', { class: existing ? 'card' : undefined },
+    existing && h('h3', {}, `Modifier le rôle ${existing.name}`),
+    h('div', { class: 'form-grid' },
+      h('label', {}, 'Nom', h('input', { name: 'name', value: existing ? existing.name : '', required: true, disabled: Boolean(existing), pattern: '[a-z0-9][a-z0-9._-]*' })),
+      h('label', {}, 'Description', h('input', { name: 'description', value: existing ? existing.description || '' : '' })),
+      h('label', {}, 'Périmètre', scope)),
+    h('label', {}, 'Entitlements (un par ligne : système | nom)',
+      h('textarea', { name: 'entitlements', rows: '4' }, formatLines(existing && existing.entitlements, ENTITLEMENT_COLUMNS))),
+    h('div', { class: 'actions' },
+      h('button', { type: 'submit' }, existing ? 'Enregistrer' : 'Créer'),
+      existing && h('button', { type: 'button', class: 'secondary', onclick: () => form.remove() }, 'Annuler')));
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    run(async () => {
+      const body = {
+        name: existing ? existing.name : data.get('name').trim(),
+        description: data.get('description').trim() || null,
+        scope: data.get('scope'),
+        entitlements: parseLines(data.get('entitlements'), ENTITLEMENT_COLUMNS, 'attendu : système | nom'),
+      };
+      if (existing) await api('im', 'PUT', `/roles/${encodeURIComponent(existing.name)}`, body);
+      else await api('im', 'POST', '/roles', body);
+    }, existing ? 'Rôle modifié.' : 'Rôle créé.');
+  });
+  return form;
+}
+
+async function rolesView() {
+  const roles = await api('im', 'GET', '/roles');
+  const columns = [
+    { label: 'Nom', cell: (r) => r.name, mono: true },
+    { label: 'Description', cell: (r) => r.description || '' },
+    { label: 'Périmètre', cell: (r) => h('span', { class: 'badge' }, r.scope) },
+    { label: 'Entitlements', cell: (r) => h('div', { class: 'chips' }, (r.entitlements || []).map((e) => h('span', { class: 'chip' }, `${e.system} : ${e.name}`))) },
+    {
+      label: '',
+      cell: (r) => isAdmin() && h('div', { class: 'actions' },
+        h('button', { type: 'button', class: 'secondary', onclick: () => openPanel(roleForm(r)) }, 'Modifier'),
+        h('button', {
+          type: 'button',
+          class: 'danger',
+          onclick: confirmThen(`Supprimer le rôle ${r.name} ?`, () => run(() => api('im', 'DELETE', `/roles/${encodeURIComponent(r.name)}`), 'Rôle supprimé.')),
+        }, 'Supprimer')),
+    },
+  ];
+  const nodes = [
+    h('h2', {}, 'Rôles'),
+    h('p', { class: 'empty' }, 'Un rôle est un ensemble d\'entitlements avec un périmètre déclaré. Il est délivré à une identité par une activité ou une assignation directe.'),
+    table(columns, roles, 'Aucun rôle.'),
+  ];
+  if (isAdmin()) nodes.push(collapsible('Nouveau rôle', roleForm()));
+  render(...nodes);
+}
+
+/** Formulaire de création ou de modification (si `existing`) d'une activité. */
+function activityForm(existing) {
+  const form = h('form', { class: existing ? 'card' : undefined },
+    existing && h('h3', {}, `Modifier l'activité ${existing.name}`),
+    h('div', { class: 'form-grid' },
+      h('label', {}, 'Nom', h('input', { name: 'name', value: existing ? existing.name : '', required: true, disabled: Boolean(existing), pattern: '[a-z0-9][a-z0-9._-]*' })),
+      h('label', {}, 'Description', h('input', { name: 'description', value: existing ? existing.description || '' : '' }))),
+    h('label', {}, 'Rôles délivrés (un par ligne : rôle | type de compte)',
+      h('textarea', { name: 'lines', rows: '4', required: true }, formatLines(existing && existing.lines, LINE_COLUMNS))),
+    h('div', { class: 'actions' },
+      h('button', { type: 'submit' }, existing ? 'Enregistrer' : 'Créer'),
+      existing && h('button', { type: 'button', class: 'secondary', onclick: () => form.remove() }, 'Annuler')));
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    run(async () => {
+      const body = {
+        name: existing ? existing.name : data.get('name').trim(),
+        description: data.get('description').trim() || null,
+        lines: parseLines(data.get('lines'), LINE_COLUMNS, 'attendu : rôle | type de compte'),
+      };
+      if (existing) await api('im', 'PUT', `/activities/${encodeURIComponent(existing.name)}`, body);
+      else await api('im', 'POST', '/activities', body);
+    }, existing ? 'Activité modifiée : les droits de ses porteurs sont recalculés.' : 'Activité créée.');
+  });
+  return form;
+}
+
+async function activitiesView() {
+  const activities = await api('im', 'GET', '/activities');
+  const columns = [
+    { label: 'Nom', cell: (a) => a.name, mono: true },
+    { label: 'Description', cell: (a) => a.description || '' },
+    { label: 'Rôles délivrés', cell: (a) => h('div', { class: 'chips' }, (a.lines || []).map((l) => h('span', { class: 'chip' }, `${l.role} sur ${l.accountType}`))) },
+    {
+      label: '',
+      cell: (a) => isAdmin() && h('div', { class: 'actions' },
+        h('button', { type: 'button', class: 'secondary', onclick: () => openPanel(activityForm(a)) }, 'Modifier'),
+        h('button', {
+          type: 'button',
+          class: 'danger',
+          onclick: confirmThen(`Supprimer l'activité ${a.name} ?`, () => run(() => api('im', 'DELETE', `/activities/${encodeURIComponent(a.name)}`), 'Activité supprimée.')),
+        }, 'Supprimer')),
+    },
+  ];
+  const nodes = [
+    h('h2', {}, 'Activités'),
+    h('p', { class: 'empty' }, 'Une activité regroupe les rôles à délivrer, chacun sur un type de compte. Assignée à un contrat, elle donne ces droits pendant la durée du contrat.'),
+    table(columns, activities, 'Aucune activité.'),
+  ];
+  if (isAdmin()) nodes.push(collapsible('Nouvelle activité', activityForm()));
+  render(...nodes);
+}
+
+/** Un droit effectif est en attente avant sa date de début, échu après sa date de fin. */
+function rightBadge(right) {
+  if (startsLater(right)) return h('span', { class: 'badge warn' }, `en attente (début ${right.startDate})`);
+  if (right.endDate && right.endDate < today()) return h('span', { class: 'badge' }, `échu (fin ${right.endDate})`);
+  if (right.endDate) return h('span', { class: 'badge ok' }, `actif jusqu'au ${right.endDate}`);
+  return h('span', { class: 'badge ok' }, 'actif');
+}
+
+/** Carte « Droits » de la fiche identité : assignations liées aux contrats et droits effectifs qui en résultent. */
+function rightsCard(identity, contracts, assignments, rights, activities, roles, userTypes) {
+  const id = encodeURIComponent(identity.employeeId);
+  const contractLabel = (contractId) => {
+    const c = contracts.find((x) => x.id === contractId);
+    return c ? `${c.type} (${c.startDate || '…'} \u2192 ${c.endDate || '…'})` : `#${contractId}`;
+  };
+  const card = h('div', { class: 'card' },
+    h('h3', {}, `Assignations (${assignments.length})`),
+    table(
+      [
+        { label: 'Contrat', cell: (a) => contractLabel(a.contractId) },
+        { label: 'Délivre', cell: (a) => (a.source === 'ACTIVITY' ? `activité ${a.activity}` : `rôle ${a.role} sur ${a.accountType}`) },
+        { label: 'Motif', cell: (a) => a.reason || '' },
+        { label: 'Début', cell: (a) => a.startDate || '' },
+        { label: 'Fin', cell: (a) => a.endDate || '' },
+        {
+          label: '',
+          cell: (a) => canWrite() && h('div', { class: 'actions' },
+            h('button', { type: 'button', class: 'secondary', onclick: () => datesEditor('im', `/identities/${id}/assignments/${a.id}`, 'Dates de l\'assignation', a) }, 'Dates'),
+            h('button', {
+              type: 'button',
+              class: 'danger',
+              onclick: confirmThen('Retirer cette assignation ? Les droits qu\'elle justifiait seuls seront retirés.', () =>
+                run(() => api('im', 'DELETE', `/identities/${id}/assignments/${a.id}`), 'Assignation retirée.')),
+            }, 'Retirer')),
+        },
+      ],
+      assignments,
+      'Aucune assignation.',
+    ),
+    h('h3', {}, `Droits effectifs (${rights.length})`),
+    h('p', { class: 'empty' }, 'Calculés sur tous les contrats : les périodes qui se chevauchent ou se suivent sont cumulées ; les droits d\'un contrat terminé sont retirés, ceux d\'un contrat à venir sont programmés.'),
+    table(
+      [
+        { label: 'Rôle', cell: (r) => r.role, mono: true },
+        { label: 'Compte', cell: (r) => `${r.account} (${r.accountType})`, mono: true },
+        { label: 'Début', cell: (r) => r.startDate || '' },
+        { label: 'Fin', cell: (r) => r.endDate || '' },
+        { label: 'État', cell: rightBadge },
+      ],
+      rights,
+      'Aucun droit effectif.',
+    ));
+  if (canWrite() && contracts.length > 0) card.append(assignmentCreator(identity, contracts, activities, roles, userTypes));
+  return card;
+}
+
+function assignmentCreator(identity, contracts, activities, roles, userTypes) {
+  const contract = h('select', { name: 'contractId', required: true },
+    contracts.map((c) => h('option', { value: c.id }, `${c.type} (${c.startDate || '…'} \u2192 ${c.endDate || '…'})`)));
+  const mode = h('select', { name: 'mode' },
+    h('option', { value: 'activity' }, 'Une activité'),
+    h('option', { value: 'role' }, 'Un rôle (exception, motif obligatoire)'));
+  const activity = h('select', { name: 'activity' }, activities.map((a) => h('option', { value: a.name }, a.name)));
+  const role = h('select', { name: 'role' }, roles.map((r) => h('option', { value: r.name }, `${r.name} (${r.scope})`)));
+  const accountType = h('select', { name: 'accountType' }, userTypes.map((t) => h('option', { value: t.name }, t.name)));
+  const reason = h('input', { name: 'reason', maxlength: '500' });
+  const activityRow = h('label', {}, 'Activité', activity);
+  const roleRows = h('div', { class: 'form-grid' },
+    h('label', {}, 'Rôle', role), h('label', {}, 'Type de compte', accountType), h('label', {}, 'Motif', reason));
+  const dates = datesFields();
+  const refresh = () => {
+    const direct = mode.value === 'role';
+    activityRow.hidden = direct;
+    roleRows.hidden = !direct;
+    reason.required = direct;
+  };
+  mode.addEventListener('change', refresh);
+  refresh();
+  const form = h('form', {},
+    h('div', { class: 'form-grid' }, h('label', {}, 'Contrat', contract), h('label', {}, 'Assigner', mode)),
+    activityRow,
+    roleRows,
+    h('p', { class: 'empty' }, 'Les dates, facultatives, bornent l\'assignation à l\'intérieur du contrat.'),
+    dates.element,
+    h('button', { type: 'submit' }, 'Assigner'));
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    run(async () => {
+      const body = { contractId: Number(contract.value), ...dates.read() };
+      if (mode.value === 'role') Object.assign(body, { role: role.value, accountType: accountType.value, reason: reason.value.trim() });
+      else Object.assign(body, { activity: activity.value });
+      await api('im', 'POST', `/identities/${encodeURIComponent(identity.employeeId)}/assignments`, body);
+    }, 'Assignation créée : les droits sont planifiés.');
+  });
+  return collapsible('Nouvelle assignation', form, false);
+}
+
 // --- Navigation ------------------------------------------------------------------------------
 
 const VIEWS = [
@@ -858,6 +1093,8 @@ const VIEWS = [
   { id: 'service-accounts', label: 'Comptes applicatifs', render: accountsView(serviceAccounts), visible: () => canReadAll() || ownedProducts().length > 0 },
   { id: 'identities', label: 'Identités', render: identitiesView, visible: canReadAll },
   { id: 'user-accounts', label: 'Comptes utilisateurs', render: accountsView(userAccounts), visible: canReadAll },
+  { id: 'roles', label: 'Rôles', render: rolesView, visible: canReadAll },
+  { id: 'activities', label: 'Activités', render: activitiesView, visible: canReadAll },
   { id: 'types', label: 'Types', render: typesView, visible: canReadAll },
 ];
 

@@ -8,6 +8,8 @@ Elle permet de gérer :
 - les **comptes applicatifs** (non utilisateurs), rattachés à un produit ;
 - les **identités** humaines via [identity-manager](https://github.com/arckit-iam/identity-manager) ;
 - les **comptes utilisateurs**, rattachés à une identité ;
+- les **rôles** et **activités** (écriture réservée aux administrateurs) ;
+- l'**assignation d'activités ou de rôles aux contrats** d'une identité et la consultation de ses **droits effectifs** (en attente, actifs, échus) ;
 - la consultation des **types de compte** (définis par la configuration du déploiement).
 
 ```text
