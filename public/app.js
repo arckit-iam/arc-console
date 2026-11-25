@@ -11,6 +11,7 @@
 
 const SESSION_KEY = 'arc-console-session';
 const WRITE_ROLES = ['ARC_ADMIN', 'ARC_PUBLISHER'];
+const READ_ROLES = [...WRITE_ROLES, 'ARC_READER'];
 const SCOPES = ['TIER0', 'TIER1', 'TIER2'];
 
 const main = document.getElementById('main');
@@ -92,8 +93,44 @@ function loadSession() {
   return null;
 }
 
+/** Écriture sur tout le catalogue (et identity-manager) : administrateur ou gestionnaire. */
 function canWrite() {
   return session.roles.some((role) => WRITE_ROLES.includes(role));
+}
+
+/** Lecture de tout le catalogue et d'identity-manager. Un responsable seul est limité à ses produits. */
+function canReadAll() {
+  return session.roles.some((role) => READ_ROLES.includes(role));
+}
+
+/** Produits dont l'utilisateur est responsable (claim `products`, rôle ARC_OWNER). */
+function ownedProducts() {
+  return session.roles.includes('ARC_OWNER') && Array.isArray(session.products) ? session.products : [];
+}
+
+/** Peut-on modifier ce produit (ou les comptes et profils qui en dépendent) ? */
+function canWriteProduct(name) {
+  const wanted = String(name || '').toLowerCase();
+  return canWrite() || ownedProducts().some((product) => product.toLowerCase() === wanted);
+}
+
+/** Peut-on modifier ce compte ? Les comptes utilisateurs (identity-manager) restent réservés à l'écriture globale. */
+function canWriteAccount(config, account) {
+  return config.service === 'pm' ? canWriteProduct(account.product) : canWrite();
+}
+
+/** Un responsable ne peut rattacher un compte qu'à ses propres produits. */
+function restrictedToOwnedProducts(config) {
+  return config.service === 'pm' && !canWrite() && ownedProducts().length > 0;
+}
+
+/** Zone de saisie du produit d'un compte : liste fermée pour un responsable, texte libre sinon. */
+function productInput(name, value, required) {
+  if (!canWrite() && ownedProducts().length > 0) {
+    return h('select', { name, required: true },
+      ownedProducts().map((product) => h('option', { value: product, selected: product.toLowerCase() === String(value || '').toLowerCase() }, product)));
+  }
+  return h('input', { name, value: value || '', required });
 }
 
 /** Niveau d'accès lisible : les groupes et rôles techniques ne sont jamais affichés. */
@@ -101,6 +138,7 @@ function accessLabel() {
   if (session.roles.includes('ARC_ADMIN')) return 'Administrateur';
   if (session.roles.includes('ARC_PUBLISHER')) return 'Gestionnaire';
   if (session.roles.includes('ARC_READER')) return 'Lecture seule';
+  if (ownedProducts().length > 0) return `Responsable : ${ownedProducts().join(', ')}`;
   return 'Accès limité';
 }
 
@@ -119,6 +157,7 @@ async function login(username, password) {
     expiresAt: Date.now() + (Number(data.expires_in) || 300) * 1000,
     user: claims.sub || username,
     roles: Array.isArray(claims.roles) ? claims.roles : [],
+    products: Array.isArray(claims.products) ? claims.products : [],
   };
   sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
 }
@@ -341,11 +380,11 @@ async function productsView() {
         {
           label: '',
           cell: (p) =>
-            canWrite()
+            canWriteProduct(p.name)
               ? h('div', { class: 'actions' },
                   h('button', { type: 'button', class: 'secondary', onclick: () => profilesPanel(p) }, 'Profils'),
                   h('button', { type: 'button', class: 'secondary', onclick: () => profileForm(p) }, 'Ajouter un profil'),
-                  h('button', {
+                  canWrite() && h('button', {
                     type: 'button',
                     class: 'danger',
                     onclick: confirmThen(`Supprimer le produit ${p.name} ?`, () =>
@@ -355,7 +394,7 @@ async function productsView() {
         },
       ],
       products,
-      'Aucun produit.',
+      ownedProducts().length > 0 && !canReadAll() ? 'Aucun produit dans votre périmètre.' : 'Aucun produit.',
     ),
   ];
   if (canWrite()) {
@@ -459,7 +498,7 @@ function accountsView(config) {
       h('label', {}, 'Type', h('select', { name: 'type' },
         h('option', { value: '' }, 'Tous'),
         types.map((t) => h('option', { value: t.name, selected: t.name === filters.type }, t.name)))),
-      h('label', { class: 'inline' }, h('input', { type: 'checkbox', name: 'uncorrelated', checked: filters.uncorrelated }), 'Non corrélés'),
+      canReadAll() && h('label', { class: 'inline' }, h('input', { type: 'checkbox', name: 'uncorrelated', checked: filters.uncorrelated }), 'Non corrélés'),
       h('button', { type: 'submit', class: 'secondary' }, 'Filtrer'),
       canWrite() && h('button', {
         type: 'button',
@@ -481,7 +520,7 @@ function accountsView(config) {
     const list = table(accountColumns(config, typeByName), accounts, 'Aucun compte.');
 
     const nodes = [h('h2', {}, config.title), filterForm, list];
-    if (canWrite()) nodes.push(accountCreator(config, types));
+    if (canWrite() || restrictedToOwnedProducts(config)) nodes.push(accountCreator(config, types));
     render(...nodes);
   };
 }
@@ -515,7 +554,7 @@ function accountColumns(config, typeByName, showLink = true) {
     {
       label: '',
       cell: (a) =>
-        canWrite()
+        canWriteAccount(config, a)
           ? h('div', { class: 'actions' },
               h('button', { type: 'button', class: 'secondary', onclick: () => accountEditor(config, a, typeByName.get(a.type)) }, 'Modifier'),
               h('button', {
@@ -556,7 +595,8 @@ function accountCreator(config, types, fixedLink) {
       h('label', {}, config.service === 'im' ? 'Identifiant (généré si vide)' : 'Identifiant',
         h('input', { name: 'identifier', required: config.service !== 'im' })),
       h('label', {}, 'Type', typeSelect),
-      !fixedLink && h('label', {}, `${config.link.label} (optionnel)`, h('input', { name: 'link' }))),
+      !fixedLink && h('label', {}, restrictedToOwnedProducts(config) ? config.link.label : `${config.link.label} (optionnel)`,
+        restrictedToOwnedProducts(config) ? productInput('link', '', true) : h('input', { name: 'link' }))),
     metadataHost,
     dates.element,
     h('button', { type: 'submit' }, 'Créer le compte'));
@@ -577,7 +617,9 @@ function accountCreator(config, types, fixedLink) {
 
 function accountEditor(config, account, type) {
   const metadata = metadataForm(type, account.metadata || {});
-  const linkInput = h('input', { name: 'link', value: account[config.link.field] || '' });
+  const linkInput = restrictedToOwnedProducts(config)
+    ? productInput('link', account[config.link.field], true)
+    : h('input', { name: 'link', value: account[config.link.field] || '' });
   const form = h('form', { class: 'card' },
     h('h3', {}, `Modifier ${account.identifier}`),
     h('div', { class: 'form-grid' }, h('label', {}, config.link.label, linkInput)),
@@ -812,12 +854,15 @@ async function typesView() {
 // --- Navigation ------------------------------------------------------------------------------
 
 const VIEWS = [
-  { id: 'products', label: 'Produits', render: productsView },
-  { id: 'service-accounts', label: 'Comptes applicatifs', render: accountsView(serviceAccounts) },
-  { id: 'identities', label: 'Identités', render: identitiesView },
-  { id: 'user-accounts', label: 'Comptes utilisateurs', render: accountsView(userAccounts) },
-  { id: 'types', label: 'Types', render: typesView },
+  { id: 'products', label: 'Produits', render: productsView, visible: () => canReadAll() || ownedProducts().length > 0 },
+  { id: 'service-accounts', label: 'Comptes applicatifs', render: accountsView(serviceAccounts), visible: () => canReadAll() || ownedProducts().length > 0 },
+  { id: 'identities', label: 'Identités', render: identitiesView, visible: canReadAll },
+  { id: 'user-accounts', label: 'Comptes utilisateurs', render: accountsView(userAccounts), visible: canReadAll },
+  { id: 'types', label: 'Types', render: typesView, visible: canReadAll },
 ];
+
+/** Vues accessibles : un responsable de produits n'a pas accès à identity-manager. */
+const visibleViews = () => VIEWS.filter((v) => v.visible());
 
 function loading() {
   return h('p', { class: 'empty' }, 'Chargement\u2026');
@@ -833,7 +878,12 @@ function setActiveNav(id) {
 }
 
 async function navigate(id) {
-  const view = VIEWS.find((v) => v.id === id) || VIEWS[0];
+  const views = visibleViews();
+  const view = views.find((v) => v.id === id) || views[0];
+  if (!view) {
+    render(h('p', { class: 'empty box' }, 'Aucun accès : votre compte n\'a pas de rôle sur les produits.'));
+    return;
+  }
   currentView = async () => {
     try {
       await view.render();
@@ -855,7 +905,7 @@ function showApp() {
   document.getElementById('whoami').textContent = session.user;
   document.getElementById('roles').textContent = accessLabel();
   document.getElementById('avatar').textContent = String(session.user).charAt(0);
-  nav.replaceChildren(...VIEWS.map((v) => h('button', { type: 'button', 'data-view': v.id, onclick: () => navigate(v.id) }, v.label)));
+  nav.replaceChildren(...visibleViews().map((v) => h('button', { type: 'button', 'data-view': v.id, onclick: () => navigate(v.id) }, v.label)));
   navigate(window.location.hash.slice(1));
 }
 
