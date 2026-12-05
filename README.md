@@ -1,6 +1,6 @@
 # ARC Console
 
-Console web de la plateforme [Instant Access Provider](https://github.com/arckit-iam/InstantAccessPublisher). Elle remplace `arc-gateway` et `arc-gateway-frontend-node` (authentification Kerberos/SPNEGO) par une authentification par **jeton JWT** émis par [arc-auth](https://github.com/arckit-iam/arc-auth).
+Console web de la plateforme [Instant Access Provider](https://github.com/arckit-iam/InstantAccessPublisher). Elle s'authentifie par **jeton JWT** émis par [arc-auth](https://github.com/arckit-iam/arc-auth).
 
 Elle permet de gérer :
 
