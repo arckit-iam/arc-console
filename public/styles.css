@@ -462,9 +462,14 @@ body:not(:has(#topbar:not([hidden]))) main { max-width: none; width: auto; paddi
 /* --- Sélecteur de thème et niveaux de périmètre (communs aux deux thèmes) -------------------- */
 
 .theme-toggle { min-height: 36px; font-size: 0.85rem; }
-nav + .theme-toggle { width: 100%; }
+.prefs { display: flex; gap: 0.4rem; }
+.prefs .theme-toggle { flex: 1; }
+.lang-toggle { min-height: 36px; font-size: 0.85rem; }
+#login .lang-toggle { width: 100%; margin-top: 0.5rem; }
 .theme-toggle[aria-pressed="true"]::after { content: " : activé" / ""; }
 .theme-toggle[aria-pressed="false"]::after { content: " : désactivé" / ""; }
+:lang(en) .theme-toggle[aria-pressed="true"]::after { content: ": on" / ""; }
+:lang(en) .theme-toggle[aria-pressed="false"]::after { content: ": off" / ""; }
 #login .theme-toggle { margin-top: 0.75rem; }
 
 .badge.tier-tier0 { background: var(--danger-soft); color: var(--danger); }

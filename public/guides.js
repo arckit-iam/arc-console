@@ -24,8 +24,8 @@ const GUIDES = [
       {
         title: 'Construire le catalogue de droits',
         steps: [
-          { text: "Créez le produit et ses profils. Un profil est un groupe d'annuaire (un entitlement) créé avec son périmètre, de TIER0 (infrastructure d'identité) à TIER2 (postes et utilisateurs).", view: 'products' },
-          { text: "Créez un rôle : un nom, un périmètre et la liste des entitlements qu'il délivre. Ils s'ajoutent dans une fenêtre dédiée, avec des suggestions tirées des rôles existants.", view: 'roles' },
+          { text: "Créez le produit et ses profils. Un profil est un groupe d'annuaire (une habilitation) créé avec son périmètre, de TIER0 (infrastructure d'identité) à TIER2 (postes et utilisateurs).", view: 'products' },
+          { text: "Créez un rôle : un nom, un périmètre et la liste des habilitations qu'il délivre. Ils s'ajoutent dans une fenêtre dédiée, avec des suggestions tirées des rôles existants.", view: 'roles' },
           { text: "Créez une activité : une fonction métier qui regroupe des rôles, chacun avec le type de compte sur lequel il est délivré.", view: 'activities' },
         ],
       },
@@ -35,7 +35,7 @@ const GUIDES = [
           { text: "Créez l'identité. Le matricule (I suivi de six chiffres) est généré, il ne se saisit pas.", view: 'identities' },
           "Ouvrez la fiche et ajoutez un contrat (type, début, fin). Les droits suivent les contrats : à la fin du contrat, ses droits sont retirés.",
           "Dans la fiche, dépliez « Nouvelle assignation » : choisissez le contrat puis une activité. Assigner un rôle directement reste une exception, le motif est alors obligatoire.",
-          "Si le droit exige un type de compte que la personne n'a pas (par exemple admin), le compte est créé automatiquement avant l'ajout aux groupes.",
+          "Si le droit exige un type de compte que la personne n'a pas (par exemple d'administration), le compte est créé automatiquement avant l'ajout aux groupes.",
         ],
       },
       {
@@ -50,7 +50,7 @@ const GUIDES = [
         title: 'Cibler plusieurs annuaires',
         steps: [
           { text: "Ouvrez Annuaires : la liste des cibles (Active Directory, OpenLDAP, SCIM...) est définie par la configuration du déploiement ; l'une est l'annuaire par défaut.", view: 'directories' },
-          { text: "Quand vous créez un profil, choisissez l'annuaire dans lequel le groupe sera provisionné (le choix n'apparaît que s'il existe plusieurs annuaires).", view: 'products' },
+          { text: "Quand vous créez un profil, choisissez l'annuaire dans lequel le groupe sera créé (le choix n'apparaît que s'il existe plusieurs annuaires).", view: 'products' },
           { text: "Un type de compte désigne lui aussi un annuaire : la colonne « Annuaire » de la page Types le montre. Pour une même personne dans deux annuaires, définissez deux types de compte.", view: 'types' },
         ],
       },
@@ -79,7 +79,7 @@ const GUIDES = [
       },
     ],
     good: [
-      "Un rôle TIER0 ne se délivre que sur un compte admin ; un compte standard ne reçoit jamais de droit d'administration.",
+      "Un rôle TIER0 ne se délivre que sur un compte d'administration ; un compte standard ne reçoit jamais de droit d'administration.",
       "Le groupe arc-admins d'amorçage reste géré à la main dans l'annuaire : c'est le compte de secours si le droit d'administration était perdu.",
       "La console masque les actions selon votre rôle, mais ce sont les API qui décident : un refus (403) fait foi.",
     ],
@@ -157,7 +157,7 @@ const GUIDES = [
         steps: [
           { text: "Ouvrez les comptes applicatifs et dépliez « Nouveau compte ».", view: 'service-accounts' },
           "Choisissez l'un de vos produits, le type de compte et renseignez les métadonnées demandées.",
-          "Le compte est créé et un ordre de provisioning est émis. Une date de début le planifie ; une date de fin programme sa suppression.",
+          "Le compte est créé et un ordre d'approvisionnement est émis. Une date de début le planifie ; une date de fin programme sa suppression.",
         ],
       },
     ],
@@ -192,7 +192,7 @@ const GUIDES = [
         steps: [
           { text: "Filtrez les comptes utilisateurs sur « Non corrélés » : ils existent dans l'annuaire sans identité connue.", view: 'user-accounts' },
           { text: "Faites de même pour les comptes applicatifs sans produit.", view: 'service-accounts' },
-          { text: "Relisez les rôles et leur périmètre : un rôle TIER0 ne doit se délivrer que sur un compte admin.", view: 'roles' },
+          { text: "Relisez les rôles et leur périmètre : un rôle TIER0 ne doit se délivrer que sur un compte d'administration.", view: 'roles' },
         ],
       },
     ],
@@ -270,7 +270,7 @@ const GUIDES = [
           "Dans Mes demandes, choisissez « Nouvelle demande » puis une activité du catalogue (seules les activités ouvertes à la demande sont proposées).",
           "Renseignez le motif et, si besoin, les dates souhaitées ; elles restent bornées par votre contrat.",
           "Envoyez la demande : elle passe à votre responsable d'équipe, puis à un niveau supérieur si le rôle est sensible.",
-          "Suivez l'état (en attente, validée, refusée, annulée). Une demande validée devient une assignation et les droits sont provisionnés à la date de début.",
+          "Suivez l'état (en attente, validée, refusée, annulée). Une demande validée devient une assignation et les droits sont mis en place à la date de début.",
         ],
       },
       {
@@ -283,7 +283,7 @@ const GUIDES = [
     good: [
       "Vous ne voyez jamais les droits ni les comptes d'une autre personne.",
       "Vous demandez des activités, pas des rôles : un rôle direct est une exception réservée à un gestionnaire.",
-      "Si l'activité demandée exige un type de compte que vous n'avez pas (par exemple admin), le compte est créé automatiquement une fois la demande validée.",
+      "Si l'activité demandée exige un type de compte que vous n'avez pas (par exemple d'administration), le compte est créé automatiquement une fois la demande validée.",
       "Votre demande ne peut pas être validée par vous-même.",
     ],
   },
@@ -293,15 +293,15 @@ const GUIDES = [
 const GLOSSARY = [
   ['Identité', "Une personne, identifiée par son matricule."],
   ['Contrat', "Rattache une identité à une période et à ses droits. Les droits suivent les contrats."],
-  ['Compte', "Identifiant d'annuaire : utilisateur (standard, admin) ou applicatif (non utilisateur)."],
+  ['Compte', "Identifiant d'annuaire : utilisateur (standard, d'administration) ou applicatif (non utilisateur)."],
   ['Produit', "Une application ou un service, avec ses profils et ses comptes applicatifs."],
-  ['Profil (entitlement)', "Un groupe d'un annuaire cible, avec un périmètre."],
-  ['Rôle', "Un ensemble d'entitlements, éventuellement de plusieurs produits."],
+  ['Profil (habilitation)', "Un groupe d'un annuaire cible, avec un périmètre."],
+  ['Rôle', "Un ensemble d'habilitations, éventuellement de plusieurs produits."],
   ['Activité', "Une fonction métier : des rôles, chacun sur un type de compte."],
   ['Assignation', "Une identité reçoit une activité ou un rôle, avec des dates facultatives."],
   ['Périmètre (TIER0, TIER1, TIER2)', "Niveau d'administration : TIER0 infrastructure d'identité, TIER1 serveurs et applications, TIER2 postes et utilisateurs."],
-  ['Ordre', "Instruction de provisioning émise à la création, à la fin ou à la suppression ; annulable tant qu'elle est en attente."],
+  ['Ordre', "Instruction d'approvisionnement émise à la création, à la fin ou à la suppression ; annulable tant qu'elle est en attente."],
   ['Équipe', "Regroupement de collaborateurs avec des responsables, pouvant dépendre d'une autre équipe. Gérée par les administrateurs ; le cloisonnement des responsables par équipe n'est pas encore disponible."],
-  ['Annuaire cible', "Le système (Active Directory, OpenLDAP, SCIM...) qui reçoit les ordres de provisioning. Un profil ou un type de compte en désigne un, sinon l'annuaire par défaut est utilisé."],
+  ['Annuaire cible', "Le système (Active Directory, OpenLDAP, SCIM...) qui reçoit les ordres d'approvisionnement. Un profil ou un type de compte en désigne un, sinon l'annuaire par défaut est utilisé."],
   ['Demande de droits', "Requête d'un collaborateur pour obtenir une activité, validée avant de devenir une assignation. Pas encore disponible."],
 ];

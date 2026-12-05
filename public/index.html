@@ -15,21 +15,24 @@ SPDX-License-Identifier: EUPL-1.2
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <a class="skip-link" href="#main">Aller au contenu</a>
+    <a class="skip-link" href="#main" data-i18n>Aller au contenu</a>
     <aside id="topbar" hidden>
       <div class="brand">
         <img class="logo" src="/logo.svg" alt="" width="36" height="36" aria-hidden="true" />
         <span class="brand-name">ARCKIT</span>
       </div>
-      <nav id="nav" aria-label="Navigation principale"></nav>
-      <button type="button" class="ghost theme-toggle" data-theme-toggle aria-pressed="false">Mode cyber</button>
+      <nav id="nav" aria-label="Navigation principale" data-i18n-attr="aria-label"></nav>
+      <div class="prefs">
+        <button type="button" class="ghost theme-toggle" data-theme-toggle aria-pressed="false" data-i18n>Mode cyber</button>
+        <button type="button" class="ghost lang-toggle" data-lang-toggle></button>
+      </div>
       <div class="session">
         <span class="avatar" id="avatar" aria-hidden="true"></span>
         <div class="who">
           <strong id="whoami"></strong>
           <small id="roles"></small>
         </div>
-        <button id="logout" type="button" class="ghost" title="Se déconnecter">Quitter</button>
+        <button id="logout" type="button" class="ghost" title="Se déconnecter" data-i18n data-i18n-attr="title">Quitter</button>
       </div>
     </aside>
 
@@ -37,6 +40,8 @@ SPDX-License-Identifier: EUPL-1.2
 
     <main id="main" tabindex="-1"><noscript>Cette console nécessite JavaScript.</noscript></main>
 
+    <script src="/i18n.en.js" defer></script>
+    <script src="/i18n.js" defer></script>
     <script src="/guides.js" defer></script>
     <script src="/app.js" defer></script>
   </body>

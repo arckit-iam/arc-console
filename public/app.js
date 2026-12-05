@@ -24,6 +24,10 @@ let currentView = null;
 
 // --- Utilitaires DOM -------------------------------------------------------------------------
 
+/** Attributs dont la valeur est un texte affiché : traduits comme les textes (voir i18n.js). */
+const TRANSLATED_ATTRIBUTES = new Set(['placeholder', 'title', 'aria-label']);
+
+/** Crée un élément ; les textes (enfants et attributs affichés) passent par `tr`, pas les données (nombres, nœuds). */
 function h(tag, attributes = {}, ...children) {
   const element = document.createElement(tag);
   for (const [name, value] of Object.entries(attributes)) {
@@ -33,12 +37,12 @@ function h(tag, attributes = {}, ...children) {
     } else if (value === true) {
       element.setAttribute(name, '');
     } else {
-      element.setAttribute(name, value);
+      element.setAttribute(name, TRANSLATED_ATTRIBUTES.has(name) ? tr(value) : value);
     }
   }
   for (const child of children.flat()) {
     if (child === undefined || child === null || child === false) continue;
-    element.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    element.append(child instanceof Node ? child : document.createTextNode(typeof child === 'string' ? tr(child) : String(child)));
   }
   return element;
 }
@@ -47,7 +51,7 @@ let messageTimer = null;
 
 function show(message, kind = 'error') {
   clearTimeout(messageTimer);
-  messageBox.textContent = message;
+  messageBox.textContent = tr(message);
   messageBox.className = kind;
   messageBox.hidden = false;
   if (kind === 'ok') messageTimer = setTimeout(clearMessage, 5000);
@@ -150,11 +154,11 @@ function productInput(name, value, required) {
 
 /** Niveau d'accès lisible : les groupes et rôles techniques ne sont jamais affichés. */
 function accessLabel() {
-  if (session.roles.includes('ARC_ADMIN')) return 'Administrateur';
-  if (session.roles.includes('ARC_PUBLISHER')) return 'Gestionnaire';
-  if (session.roles.includes('ARC_READER')) return 'Lecture seule';
-  if (ownedProducts().length > 0) return `Responsable : ${ownedProducts().join(', ')}`;
-  return 'Accès limité';
+  if (session.roles.includes('ARC_ADMIN')) return tr('Administrateur');
+  if (session.roles.includes('ARC_PUBLISHER')) return tr('Gestionnaire');
+  if (session.roles.includes('ARC_READER')) return tr('Lecture seule');
+  if (ownedProducts().length > 0) return tr('Responsable : {products}', { products: ownedProducts().join(', ') });
+  return tr('Accès limité');
 }
 
 async function login(username, password) {
@@ -164,7 +168,7 @@ async function login(username, password) {
     body: JSON.stringify({ username, password }),
   });
   if (response.status === 401 || response.status === 403) throw new Error('Identifiant ou mot de passe incorrect.');
-  if (!response.ok) throw new Error(`Connexion impossible (HTTP ${response.status}).`);
+  if (!response.ok) throw new Error(tr('Connexion impossible (HTTP {status}).', { status: response.status }));
   const data = await response.json();
   const claims = decodeJwt(data.access_token);
   session = {
@@ -221,7 +225,7 @@ async function api(service, method, path, body) {
       409: 'élément déjà existant',
       502: 'service injoignable',
     };
-    throw new Error(`${detail || reasons[response.status] || 'erreur'} (HTTP ${response.status})`);
+    throw new Error(`${detail || tr(reasons[response.status] || 'erreur')} (HTTP ${response.status})`);
   }
   return data;
 }
@@ -273,7 +277,7 @@ function table(columns, rows, empty) {
 
 function confirmThen(question, action) {
   return () => {
-    if (window.confirm(question)) action();
+    if (window.confirm(tr(question))) action();
   };
 }
 
@@ -302,16 +306,16 @@ const startsLater = (entity) => Boolean(entity.startDate) && entity.startDate > 
 const hasPending = (entity) => startsLater(entity) || (Boolean(entity.endDate) && entity.endDate >= today());
 
 function lifecycleBadge(entity) {
+  const deletion = entity.endDate ? tr(', suppression le {date}', { date: entity.endDate }) : '';
   if (startsLater(entity)) {
-    return h('span', { class: 'badge warn' }, `création le ${entity.startDate}${entity.enableDate && entity.enableDate > entity.startDate ? `, activation le ${entity.enableDate}` : ''}`);
+    const activation = entity.enableDate && entity.enableDate > entity.startDate ? tr(', activation le {date}', { date: entity.enableDate }) : '';
+    return h('span', { class: 'badge warn' }, tr('création le {date}', { date: entity.startDate }) + activation);
   }
-  if (entity.endDate && entity.endDate < today()) return h('span', { class: 'badge' }, `expiré (fin ${entity.endDate})`);
-  if (entity.enableDate && entity.enableDate > today()) return h('span', { class: 'badge warn' }, `désactivé, activation le ${entity.enableDate}`);
-  if (entity.disableDate && entity.disableDate <= today()) {
-    return h('span', { class: 'badge warn' }, `désactivé${entity.endDate ? `, suppression le ${entity.endDate}` : ''}`);
-  }
-  if (entity.disableDate) return h('span', { class: 'badge' }, `actif, désactivation le ${entity.disableDate}${entity.endDate ? `, suppression le ${entity.endDate}` : ''}`);
-  if (entity.endDate) return h('span', { class: 'badge' }, `actif jusqu'au ${entity.endDate}`);
+  if (entity.endDate && entity.endDate < today()) return h('span', { class: 'badge' }, tr('expiré (fin {date})', { date: entity.endDate }));
+  if (entity.enableDate && entity.enableDate > today()) return h('span', { class: 'badge warn' }, tr('désactivé, activation le {date}', { date: entity.enableDate }));
+  if (entity.disableDate && entity.disableDate <= today()) return h('span', { class: 'badge warn' }, tr('désactivé') + deletion);
+  if (entity.disableDate) return h('span', { class: 'badge' }, tr('actif, désactivation le {date}', { date: entity.disableDate }) + deletion);
+  if (entity.endDate) return h('span', { class: 'badge' }, tr('actif jusqu\'au {date}', { date: entity.endDate }));
   return h('span', { class: 'badge ok' }, 'actif');
 }
 
@@ -360,11 +364,11 @@ function datesEditor(service, path, title, entity, withState = false) {
   openPanel(form);
 }
 
-function pendingButton(service, path, label) {
+function pendingButton(service, path, question) {
   return h('button', {
     type: 'button',
     class: 'secondary',
-    onclick: confirmThen(`Annuler l'ordre planifié de ${label} ?`, () =>
+    onclick: confirmThen(question, () =>
       run(() => api(service, 'POST', `${path}/cancel-pending`), 'Ordre planifié annulé.')),
   }, 'Annuler l\'ordre en attente');
 }
@@ -395,7 +399,7 @@ function metadataForm(type, values = {}) {
         } else if (input.value.trim() !== '') {
           result[field.name] = field.type === 'NUMBER' ? Number(input.value) : input.value.trim();
         } else if (field.required) {
-          throw new Error(`Le champ « ${field.name} » est obligatoire.`);
+          throw new Error(tr('Le champ « {name} » est obligatoire.', { name: field.name }));
         }
       }
       return result;
@@ -423,7 +427,7 @@ async function productsView() {
             canWriteProduct(p.name) && canWrite() && h('button', {
               type: 'button',
               class: 'danger',
-              onclick: confirmThen(`Supprimer le produit ${p.name} ?`, () =>
+              onclick: confirmThen(tr('Supprimer le produit {name} ?', { name: p.name }), () =>
                 run(() => api('pm', 'DELETE', `/products/${encodeURIComponent(p.name)}`), 'Produit supprimé.')),
             }, 'Supprimer')),
         },
@@ -464,8 +468,8 @@ async function profileForm(product) {
   const directory = h('select', { name: 'directory' },
     directories.map((d) => h('option', { value: d.id, selected: d.primary }, directoryLabel(d))));
   const form = h('form', { class: 'card' },
-    h('h3', {}, `Nouveau profil pour ${product.name}`),
-    h('p', { class: 'empty' }, 'La création du profil provisionne le droit correspondant dans l\'annuaire choisi.'),
+    h('h3', {}, tr('Nouveau profil pour {product}', { product: product.name })),
+    h('p', { class: 'empty' }, 'La création du profil met en place le droit correspondant dans l\'annuaire choisi.'),
     h('div', { class: 'form-grid' },
       h('label', {}, 'Nom du profil', h('input', { name: 'name', required: true })),
       h('label', {}, 'Description', h('input', { name: 'description' })),
@@ -483,7 +487,7 @@ async function profileForm(product) {
       scope: data.get('scope'),
       ...(directories.length > 1 ? { directory: data.get('directory') } : {}),
       ...dates.read(),
-    }), 'Profil créé, ordre de provisioning publié.');
+    }), 'Profil créé, ordre d\'approvisionnement publié.');
   });
   openPanel(form);
 }
@@ -492,7 +496,7 @@ async function profileForm(product) {
 function profilesPanel(product) {
   const base = (profile) => `/products/${encodeURIComponent(product.name)}/profiles/${encodeURIComponent(profile.name)}`;
   const panel = h('div', { class: 'card' },
-    h('h3', {}, `Profils de ${product.name}`),
+    h('h3', {}, tr('Profils de {product}', { product: product.name })),
     table(
       [
         { label: 'Profil', cell: (x) => x.name, mono: true },
@@ -505,12 +509,12 @@ function profilesPanel(product) {
           label: '',
           cell: (x) =>
             h('div', { class: 'actions' },
-              h('button', { type: 'button', class: 'secondary', onclick: () => datesEditor('pm', `${base(x)}/dates`, `Dates du profil ${x.name}`, x) }, 'Dates'),
-              hasPending(x) && pendingButton('pm', base(x), `le profil ${x.name}`),
+              h('button', { type: 'button', class: 'secondary', onclick: () => datesEditor('pm', `${base(x)}/dates`, tr('Dates du profil {name}', { name: x.name }), x) }, 'Dates'),
+              hasPending(x) && pendingButton('pm', base(x), tr('Annuler l\'ordre planifié du profil {name} ?', { name: x.name })),
               h('button', {
                 type: 'button',
                 class: 'danger',
-                onclick: confirmThen(`Supprimer le profil ${x.name} ?`, () =>
+                onclick: confirmThen(tr('Supprimer le profil {name} ?', { name: x.name }), () =>
                   run(() => api('pm', 'DELETE', base(x)), 'Profil supprimé.')),
               }, 'Supprimer')),
         },
@@ -532,9 +536,10 @@ function profilesPanel(product) {
 const isQuotaAdmin = () => session.roles.includes('ARC_ADMIN');
 
 function quotaScope(quota) {
-  const directory = quota.directory ? `annuaire ${quota.directory}` : 'tous les annuaires';
-  if (quota.kind === 'GROUP') return `Groupes de sécurité, ${directory}`;
-  return `Comptes ${quota.accountType ? `de type ${quota.accountType}` : 'de tous types'}, ${directory}`;
+  const directory = quota.directory ? tr('annuaire {directory}', { directory: quota.directory }) : tr('tous les annuaires');
+  if (quota.kind === 'GROUP') return tr('Groupes de sécurité, {directory}', { directory });
+  const accounts = quota.accountType ? tr('Comptes de type {type}', { type: quota.accountType }) : tr('Comptes de tous types');
+  return `${accounts}, ${directory}`;
 }
 
 function quotaQuery(quota) {
@@ -546,11 +551,12 @@ function quotaQuery(quota) {
 
 function quotaMessage(notification) {
   const scope = quotaScope(notification);
+  const values = { max: notification.max, scope };
   switch (notification.eventType) {
-    case 'REACHED': return `Quota atteint (${notification.max}) : ${scope}. Plus aucune création n'est possible ; demandez une augmentation.`;
-    case 'REFUSED': return `Création refusée, quota atteint (${notification.max}) : ${scope}.`;
-    case 'INCREASED': return `Quota relevé à ${notification.max} : ${scope}.`;
-    case 'REJECTED': return `Demande d'augmentation refusée (quota maintenu à ${notification.max}) : ${scope}.`;
+    case 'REACHED': return tr('Quota atteint ({max}) : {scope}. Plus aucune création n\'est possible ; demandez une augmentation.', values);
+    case 'REFUSED': return tr('Création refusée, quota atteint ({max}) : {scope}.', values);
+    case 'INCREASED': return tr('Quota relevé à {max} : {scope}.', values);
+    case 'REJECTED': return tr('Demande d\'augmentation refusée (quota maintenu à {max}) : {scope}.', values);
     default: return scope;
   }
 }
@@ -595,12 +601,12 @@ function increaseModal(product, quota) {
   const form = h('form', {});
   const footer = modalFooter('Envoyer la demande', () => modal);
   form.append(
-    h('p', { class: 'empty' }, `${quotaScope(quota)} : ${quota.used} utilisé(s) sur ${quota.max}.`),
+    h('p', { class: 'empty' }, tr('{scope} : {used} utilisé(s) sur {max}.', { scope: quotaScope(quota), used: quota.used, max: quota.max })),
     h('div', { class: 'form-grid' },
       h('label', {}, 'Nouvelle limite souhaitée', requested),
       h('label', {}, 'Motif', h('input', { name: 'reason', maxlength: '500' }))),
     footer.footer);
-  const modal = openModal(`Augmenter un quota de ${product}`, form);
+  const modal = openModal(tr('Augmenter un quota de {product}', { product }), form);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     footer.reset();
@@ -622,7 +628,8 @@ function decisionModal(request, approve) {
   const form = h('form', {});
   const footer = modalFooter(approve ? 'Valider' : 'Refuser', () => modal);
   form.append(
-    h('p', { class: 'empty' }, `${request.product} : ${quotaScope(request)}, de ${request.currentMax} à ${request.requestedMax}.${request.reason ? ` Motif : ${request.reason}` : ''}`),
+    h('p', { class: 'empty' }, tr('{product} : {scope}, de {from} à {to}.', { product: request.product, scope: quotaScope(request), from: request.currentMax, to: request.requestedMax })
+      + (request.reason ? ` ${tr('Motif : {reason}', { reason: request.reason })}` : '')),
     h('div', { class: 'form-grid' },
       approve && h('label', {}, 'Nouvelle limite', max),
       h('label', {}, 'Commentaire', h('input', { name: 'comment', maxlength: '500' }))),
@@ -667,7 +674,7 @@ async function quotasPanel(product) {
   const pending = (quota) => requests.some((r) => r.status === 'PENDING'
     && r.kind === quota.kind && (r.accountType || null) === (quota.accountType || null) && (r.directory || null) === (quota.directory || null));
   const panel = h('div', { class: 'card' },
-    h('h3', {}, `Quotas de ${product.name}`),
+    h('h3', {}, tr('Quotas de {product}', { product: product.name })),
     h('p', { class: 'empty' }, 'Quand un quota est atteint, plus aucun compte ni groupe ne peut être créé. Le critère le plus précis l\'emporte ; sans règle applicable, aucune limite.'),
     table(
       [
@@ -683,7 +690,7 @@ async function quotasPanel(product) {
             isQuotaAdmin() && h('button', {
               type: 'button',
               class: 'danger',
-              onclick: confirmThen(`Supprimer ce quota (${quotaScope(q)}) ? Sans règle, la création n'est plus limitée.`, () =>
+              onclick: confirmThen(tr('Supprimer ce quota ({scope}) ? Sans règle, la création n\'est plus limitée.', { scope: quotaScope(q) }), () =>
                 change(() => api('pm', 'DELETE', `${base}/quotas?${quotaQuery(q)}`), 'Quota supprimé.')),
             }, 'Supprimer')),
         },
@@ -811,7 +818,7 @@ function accountsView(config) {
         type: 'button',
         onclick: () => run(async () => {
           const result = await api(config.service, 'POST', '/accounts/correlate');
-          show(`${result.correlated} compte(s) corrélé(s).`, 'ok');
+          show(tr('{count} compte(s) corrélé(s).', { count: result.correlated }), 'ok');
         }),
       }, 'Rejouer la corrélation'));
     filterForm.addEventListener('submit', (event) => {
@@ -868,13 +875,13 @@ function accountColumns(config, typeByName, showLink = true) {
               h('button', {
                 type: 'button',
                 class: 'secondary',
-                onclick: () => datesEditor(config.service, `${path(a)}/dates`, `Dates de ${a.identifier}`, a, config.service === 'im'),
+                onclick: () => datesEditor(config.service, `${path(a)}/dates`, tr('Dates de {name}', { name: a.identifier }), a, config.service === 'im'),
               }, 'Dates'),
-              hasPending(a) && pendingButton(config.service, path(a), `le compte ${a.identifier}`),
+              hasPending(a) && pendingButton(config.service, path(a), tr('Annuler l\'ordre planifié du compte {name} ?', { name: a.identifier })),
               h('button', {
                 type: 'button',
                 class: 'danger',
-                onclick: confirmThen(`Supprimer le compte ${a.identifier} ? Un ordre de déprovisioning sera publié.`, () =>
+                onclick: confirmThen(tr('Supprimer le compte {name} ? Un ordre de retrait sera publié.', { name: a.identifier }), () =>
                   run(() => api(config.service, 'DELETE', path(a)), 'Compte supprimé.')),
               }, 'Supprimer'))
           : '',
@@ -903,7 +910,7 @@ function accountCreator(config, types, fixedLink) {
       h('label', {}, config.service === 'im' ? 'Identifiant (généré si vide)' : 'Identifiant',
         h('input', { name: 'identifier', required: config.service !== 'im' })),
       h('label', {}, 'Type', typeSelect),
-      !fixedLink && h('label', {}, restrictedToOwnedProducts(config) ? config.link.label : `${config.link.label} (optionnel)`,
+      !fixedLink && h('label', {}, restrictedToOwnedProducts(config) ? config.link.label : tr('{label} (optionnel)', { label: tr(config.link.label) }),
         restrictedToOwnedProducts(config) ? productInput('link', '', true) : h('input', { name: 'link' }))),
     metadataHost,
     dates.element,
@@ -918,7 +925,7 @@ function accountCreator(config, types, fixedLink) {
       if (fixedLink) body[config.link.field] = fixedLink;
       else if (data.get('link').trim()) body[config.link.field] = data.get('link').trim();
       await api(config.service, 'POST', '/accounts', body);
-    }, 'Compte créé, ordre de provisioning publié.');
+    }, 'Compte créé, ordre d\'approvisionnement publié.');
   });
   return collapsible('Nouveau compte', form, !fixedLink);
 }
@@ -929,7 +936,7 @@ function accountEditor(config, account, type) {
     ? productInput('link', account[config.link.field], true)
     : h('input', { name: 'link', value: account[config.link.field] || '' });
   const form = h('form', { class: 'card' },
-    h('h3', {}, `Modifier ${account.identifier}`),
+    h('h3', {}, tr('Modifier {name}', { name: account.identifier })),
     h('div', { class: 'form-grid' }, h('label', {}, config.link.label, linkInput)),
     metadata.element,
     h('div', { class: 'actions' },
@@ -961,7 +968,7 @@ async function identitiesView() {
     { label: 'Matricule', cell: (i) => identityLink(i.employeeId), mono: true },
     { label: 'Prénom', cell: (i) => i.firstName || '' },
     { label: 'Nom', cell: (i) => i.lastName || '' },
-    { label: 'E-mail', cell: (i) => i.email || '' },
+    { label: 'Courriel', cell: (i) => i.email || '' },
     {
       label: '',
       cell: (i) =>
@@ -970,13 +977,13 @@ async function identitiesView() {
           canWrite() && h('button', {
             type: 'button',
             class: 'danger',
-            onclick: confirmThen(`Supprimer l'identité ${i.employeeId} ? Ses comptes deviendront non corrélés.`, () =>
+            onclick: confirmThen(tr('Supprimer l\'identité {id} ? Ses comptes deviendront non corrélés.', { id: i.employeeId }), () =>
               run(() => api('im', 'DELETE', `/identities/${encodeURIComponent(i.employeeId)}`), 'Identité supprimée.')),
           }, 'Supprimer')),
     },
   ];
   const holder = h('div');
-  const search = h('input', { type: 'search', placeholder: 'Rechercher par matricule, nom ou e-mail', 'aria-label': 'Rechercher une identité' });
+  const search = h('input', { type: 'search', placeholder: 'Rechercher par matricule, nom ou courriel', 'aria-label': 'Rechercher une identité' });
   const draw = () => {
     const query = search.value.trim().toLowerCase();
     const rows = query
@@ -996,7 +1003,7 @@ async function identitiesView() {
       h('div', { class: 'form-grid' },
         h('label', {}, 'Prénom', h('input', { name: 'firstName' })),
         h('label', {}, 'Nom', h('input', { name: 'lastName' })),
-        h('label', {}, 'E-mail', h('input', { name: 'email', type: 'email' }))),
+        h('label', {}, 'Courriel', h('input', { name: 'email', type: 'email' }))),
       h('p', { class: 'empty' }, 'Le matricule est généré à la création.'),
       h('button', { type: 'submit' }, 'Créer'));
     form.addEventListener('submit', (event) => {
@@ -1009,7 +1016,7 @@ async function identitiesView() {
           email: data.get('email').trim(),
         });
         goToIdentity(created.employeeId);
-        show(`Identité créée : matricule ${created.employeeId}. Ajoutez-lui des comptes ci-dessous.`, 'ok');
+        show(tr('Identité créée : matricule {id}. Ajoutez-lui des comptes ci-dessous.', { id: created.employeeId }), 'ok');
       });
     });
     nodes.push(collapsible('Nouvelle identité', form));
@@ -1064,12 +1071,12 @@ async function identityDetail(employeeId) {
   const name = [identity.firstName, identity.lastName].filter(Boolean).join(' ');
 
   const accountsCard = h('div', { class: 'card' },
-    h('h3', {}, `Comptes (${accounts.length})`),
+    h('h3', {}, tr('Comptes ({count})', { count: accounts.length })),
     table(accountColumns(userAccounts, typeByName, false), accounts, 'Aucun compte pour cette identité.'));
   if (canWrite() && accountTypes.length > 0) accountsCard.append(accountCreator(userAccounts, accountTypes, identity.employeeId));
 
   const teamsCard = h('div', { class: 'card' },
-    h('h3', {}, `Équipes (${teams.length})`),
+    h('h3', {}, tr('Équipes ({count})', { count: teams.length })),
     table(
       [
         { label: 'Équipe', cell: (t) => teamLink(t.name), mono: true },
@@ -1079,7 +1086,7 @@ async function identityDetail(employeeId) {
       'Cette identité n\'appartient à aucune équipe.'));
 
   const contractsCard = h('div', { class: 'card' },
-    h('h3', {}, `Contrats (${contracts.length})`),
+    h('h3', {}, tr('Contrats ({count})', { count: contracts.length })),
     table(
       [
         { label: 'Type', cell: (c) => c.type },
@@ -1093,7 +1100,7 @@ async function identityDetail(employeeId) {
               ? h('button', {
                   type: 'button',
                   class: 'danger',
-                  onclick: confirmThen(`Supprimer ce contrat ${c.type} ?`, () =>
+                  onclick: confirmThen(tr('Supprimer ce contrat {type} ?', { type: c.type }), () =>
                     run(() => api('im', 'DELETE', `/identities/${id}/contracts/${c.id}`), 'Contrat supprimé.')),
                 }, 'Supprimer')
               : '',
@@ -1106,8 +1113,8 @@ async function identityDetail(employeeId) {
 
   render(
     h('div', { class: 'actions' }, h('button', { type: 'button', class: 'secondary', onclick: () => navigate('identities') }, '\u2190 Identités')),
-    h('h2', {}, `Identité ${identity.employeeId}`),
-    h('p', { class: 'empty' }, [name, identity.email].filter(Boolean).join(' \u00b7 ') || 'Sans nom ni e-mail.'),
+    h('h2', {}, tr('Identité {id}', { id: identity.employeeId })),
+    h('p', { class: 'empty' }, [name, identity.email].filter(Boolean).join(' \u00b7 ') || 'Sans nom ni courriel.'),
     accountsCard,
     teamsCard,
     contractsCard,
@@ -1204,7 +1211,7 @@ function itemsEditor({ label, items, columns, addLabel, empty, pick }) {
     };
     box.replaceChildren(
       h('div', { class: 'items-head' },
-        h('strong', {}, `${label} (${list.length})`),
+        h('strong', {}, `${tr(label)} (${list.length})`),
         h('button', { type: 'button', class: 'secondary', onclick: () => pick(list, (item) => { list.push(item); draw(); }) }, addLabel)),
       table([...columns, remove], list, empty));
   };
@@ -1215,7 +1222,7 @@ function itemsEditor({ label, items, columns, addLabel, empty, pick }) {
 /** Pied de modale : message d'erreur et boutons ; `fail(message)` affiche l'erreur dans la modale. */
 function modalFooter(submitLabel, modalRef) {
   const error = h('p', { class: 'modal-error', role: 'alert', hidden: true });
-  const fail = (message) => { error.textContent = message; error.hidden = false; };
+  const fail = (message) => { error.textContent = tr(message); error.hidden = false; };
   const footer = h('div', {},
     error,
     h('div', { class: 'actions modal-actions' },
@@ -1226,7 +1233,7 @@ function modalFooter(submitLabel, modalRef) {
 
 let datalistSeq = 0;
 
-/** Sélecteur d'entitlement : système en liste déroulante (ou saisie libre), nom avec suggestions. */
+/** Sélecteur d'habilitation : système en liste déroulante (ou saisie libre), nom avec suggestions. */
 function entitlementPicker(known, current, add) {
   const OTHER = '__other__';
   const systems = [...new Set(known.map((e) => e.system))].sort();
@@ -1250,17 +1257,17 @@ function entitlementPicker(known, current, add) {
   const form = h('form', {},
     systems.length > 0 && h('label', {}, 'Système', select),
     customRow,
-    h('label', {}, 'Nom de l\'entitlement (groupe, profil\u2026)', name, suggestions),
+    h('label', {}, 'Nom de l\'habilitation (groupe, profil\u2026)', name, suggestions),
     h('p', { class: 'empty' }, 'Les systèmes et noms proposés sont ceux déjà utilisés par les rôles existants.'));
   const { footer, fail, reset } = modalFooter('Ajouter', () => modal);
   form.append(footer);
-  const modal = openModal('Ajouter un entitlement', form);
+  const modal = openModal('Ajouter une habilitation', form);
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     reset();
     const item = { system: (typed() ? custom.value : select.value).trim(), name: name.value.trim() };
     if (!item.system || !item.name) return fail('Le système et le nom sont obligatoires.');
-    if (current.some((e) => e.system === item.system && e.name === item.name)) return fail('Cet entitlement est déjà dans le rôle.');
+    if (current.some((e) => e.system === item.system && e.name === item.name)) return fail('Cette habilitation est déjà dans le rôle.');
     add(item);
     modal.close();
   });
@@ -1280,11 +1287,11 @@ function roleModal(existing, known, userTypes = []) {
     h('label', {}, 'Suppression b jours après la fin (≥ a)', days('deleteDelayDays', lc.deleteDelayDays)));
   const scope = h('select', { name: 'scope' }, SCOPES.map((s) => h('option', { value: s, selected: s === (existing ? existing.scope : 'TIER2') }, SCOPE_LABELS[s])));
   const entitlements = itemsEditor({
-    label: 'Entitlements',
+    label: 'Habilitations',
     items: existing ? existing.entitlements || [] : [],
     columns: [{ label: 'Système', cell: (e) => e.system, mono: true }, { label: 'Nom', cell: (e) => e.name, mono: true }],
-    addLabel: '+ Ajouter un entitlement',
-    empty: 'Aucun entitlement : ajoutez-en au moins un pour que le rôle délivre un droit.',
+    addLabel: '+ Ajouter une habilitation',
+    empty: 'Aucune habilitation : ajoutez-en au moins une pour que le rôle délivre un droit.',
     pick: (list, add) => entitlementPicker(known, list, add),
   });
   const { footer, fail, reset } = modalFooter(existing ? 'Enregistrer' : 'Créer le rôle', () => modal);
@@ -1298,7 +1305,7 @@ function roleModal(existing, known, userTypes = []) {
     lifecycle,
     entitlements.element,
     footer);
-  const modal = openModal(existing ? `Modifier le rôle ${existing.name}` : 'Nouveau rôle', form);
+  const modal = openModal(existing ? tr('Modifier le rôle {name}', { name: existing.name }) : 'Nouveau rôle', form);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     reset();
@@ -1329,7 +1336,7 @@ function lifecycleText(lc) {
   const y = lc && lc.enableLeadDays != null ? lc.enableLeadDays : x;
   const b = lc && lc.deleteDelayDays != null ? lc.deleteDelayDays : 0;
   const a = lc && lc.disableDelayDays != null ? lc.disableDelayDays : b;
-  return `création J-${x}, activation J-${y} · désactivation J+${a}, suppression J+${b}`;
+  return tr('création J-{x}, activation J-{y} · désactivation J+{a}, suppression J+{b}', { x, y, a, b });
 }
 
 async function rolesView() {
@@ -1341,7 +1348,7 @@ async function rolesView() {
     { label: 'Description', cell: (r) => r.description || '' },
     { label: 'Périmètre', cell: (r) => h('span', { class: `badge tier-${String(r.scope).toLowerCase()}` }, r.scope) },
     { label: 'Compte', cell: (r) => (r.accountType ? h('div', {}, h('span', { class: 'badge' }, r.accountType), h('div', { class: 'empty' }, lifecycleText(r.lifecycle))) : '') },
-    { label: 'Entitlements', cell: (r) => h('div', { class: 'chips' }, (r.entitlements || []).map((e) => h('span', { class: 'chip' }, `${e.system} : ${e.name}`))) },
+    { label: 'Habilitations', cell: (r) => h('div', { class: 'chips' }, (r.entitlements || []).map((e) => h('span', { class: 'chip' }, `${e.system} : ${e.name}`))) },
     {
       label: '',
       cell: (r) => isAdmin() && h('div', { class: 'actions' },
@@ -1349,13 +1356,13 @@ async function rolesView() {
         h('button', {
           type: 'button',
           class: 'danger',
-          onclick: confirmThen(`Supprimer le rôle ${r.name} ?`, () => run(() => api('im', 'DELETE', `/roles/${encodeURIComponent(r.name)}`), 'Rôle supprimé.')),
+          onclick: confirmThen(tr('Supprimer le rôle {name} ?', { name: r.name }), () => run(() => api('im', 'DELETE', `/roles/${encodeURIComponent(r.name)}`), 'Rôle supprimé.')),
         }, 'Supprimer')),
     },
   ];
   render(
     pageHead('Rôles', isAdmin() && h('button', { type: 'button', onclick: () => roleModal(undefined, known, userTypes) }, '+ Nouveau rôle')),
-    h('p', { class: 'empty' }, 'Un rôle est un ensemble d\'entitlements avec un périmètre déclaré. Il est délivré à une identité par une activité ou une assignation directe.'),
+    h('p', { class: 'empty' }, 'Un rôle est un ensemble d\'habilitations avec un périmètre déclaré. Il est délivré à une identité par une activité ou une assignation directe.'),
     table(columns, roles, 'Aucun rôle.'),
   );
 }
@@ -1403,7 +1410,7 @@ function activityModal(existing, roles, accountTypes) {
       h('label', {}, 'Description', h('input', { name: 'description', value: existing ? existing.description || '' : '' }))),
     lines.element,
     footer);
-  const modal = openModal(existing ? `Modifier l'activité ${existing.name}` : 'Nouvelle activité', form);
+  const modal = openModal(existing ? tr('Modifier l\'activité {name}', { name: existing.name }) : 'Nouvelle activité', form);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     reset();
@@ -1431,7 +1438,7 @@ async function activitiesView() {
   const columns = [
     { label: 'Nom', cell: (a) => a.name, mono: true },
     { label: 'Description', cell: (a) => a.description || '' },
-    { label: 'Rôles délivrés', cell: (a) => h('div', { class: 'chips' }, (a.lines || []).map((l) => h('span', { class: 'chip' }, `${l.role}${l.accountType ? ` sur ${l.accountType}` : ''}`))) },
+    { label: 'Rôles délivrés', cell: (a) => h('div', { class: 'chips' }, (a.lines || []).map((l) => h('span', { class: 'chip' }, l.accountType ? tr('{role} sur {type}', { role: l.role, type: l.accountType }) : l.role))) },
     {
       label: '',
       cell: (a) => isAdmin() && h('div', { class: 'actions' },
@@ -1439,7 +1446,7 @@ async function activitiesView() {
         h('button', {
           type: 'button',
           class: 'danger',
-          onclick: confirmThen(`Supprimer l'activité ${a.name} ?`, () => run(() => api('im', 'DELETE', `/activities/${encodeURIComponent(a.name)}`), 'Activité supprimée.')),
+          onclick: confirmThen(tr('Supprimer l\'activité {name} ?', { name: a.name }), () => run(() => api('im', 'DELETE', `/activities/${encodeURIComponent(a.name)}`), 'Activité supprimée.')),
         }, 'Supprimer')),
     },
   ];
@@ -1452,9 +1459,9 @@ async function activitiesView() {
 
 /** Un droit effectif est en attente avant sa date de début, échu après sa date de fin. */
 function rightBadge(right) {
-  if (startsLater(right)) return h('span', { class: 'badge warn' }, `en attente (début ${right.startDate})`);
-  if (right.endDate && right.endDate < today()) return h('span', { class: 'badge' }, `échu (fin ${right.endDate})`);
-  if (right.endDate) return h('span', { class: 'badge ok' }, `actif jusqu'au ${right.endDate}`);
+  if (startsLater(right)) return h('span', { class: 'badge warn' }, tr('en attente (début {date})', { date: right.startDate }));
+  if (right.endDate && right.endDate < today()) return h('span', { class: 'badge' }, tr('échu (fin {date})', { date: right.endDate }));
+  if (right.endDate) return h('span', { class: 'badge ok' }, tr('actif jusqu\'au {date}', { date: right.endDate }));
   return h('span', { class: 'badge ok' }, 'actif');
 }
 
@@ -1466,11 +1473,11 @@ function rightsCard(identity, contracts, assignments, rights, activities, roles,
     return c ? `${c.type} (${c.startDate || '…'} \u2192 ${c.endDate || '…'})` : `#${contractId}`;
   };
   const card = h('div', { class: 'card' },
-    h('h3', {}, `Assignations (${assignments.length})`),
+    h('h3', {}, tr('Assignations ({count})', { count: assignments.length })),
     table(
       [
         { label: 'Contrat', cell: (a) => contractLabel(a.contractId) },
-        { label: 'Délivre', cell: (a) => (a.source === 'ACTIVITY' ? `activité ${a.activity}` : `rôle ${a.role} sur ${a.accountType}`) },
+        { label: 'Délivre', cell: (a) => (a.source === 'ACTIVITY' ? tr('activité {name}', { name: a.activity }) : tr('rôle {role} sur {type}', { role: a.role, type: a.accountType })) },
         { label: 'Motif', cell: (a) => a.reason || '' },
         { label: 'Début', cell: (a) => a.startDate || '' },
         { label: 'Fin', cell: (a) => a.endDate || '' },
@@ -1489,7 +1496,7 @@ function rightsCard(identity, contracts, assignments, rights, activities, roles,
       assignments,
       'Aucune assignation.',
     ),
-    h('h3', {}, `Droits effectifs (${rights.length})`),
+    h('h3', {}, tr('Droits effectifs ({count})', { count: rights.length })),
     h('p', { class: 'empty' }, 'Calculés sur tous les contrats : les périodes qui se chevauchent ou se suivent sont cumulées ; les droits d\'un contrat terminé sont retirés, ceux d\'un contrat à venir sont programmés.'),
     table(
       [
@@ -1568,7 +1575,7 @@ function guidePanel(guide, mine) {
     const { text, view } = typeof item === 'string' ? { text: item } : item;
     const target = view && views.find((v) => v.id === view);
     return h('li', {}, text,
-      target ? [' ', h('a', { class: 'step-link', href: `#${target.id}`, onclick: (event) => { event.preventDefault(); navigate(target.id); } }, `Ouvrir ${target.label}`)] : null);
+      target ? [' ', h('a', { class: 'step-link', href: `#${target.id}`, onclick: (event) => { event.preventDefault(); navigate(target.id); } }, tr('Ouvrir {label}', { label: tr(target.label) }))] : null);
   };
   return [
     h('p', { class: 'lead' }, guide.summary),
@@ -1634,7 +1641,7 @@ const DIRECTORY_TYPES = { AD: 'Active Directory', LDAP: 'LDAP', SCIM: 'SCIM', OT
 /** Libellé d'un annuaire pour une liste de choix. */
 function directoryLabel(directory) {
   const name = directory.label ? `${directory.label} (${directory.id})` : directory.id;
-  return directory.primary ? `${name} \u2014 par d\u00e9faut` : name;
+  return directory.primary ? `${name} \u2014 ${tr('par d\u00e9faut')}` : name;
 }
 
 async function directoriesView() {
@@ -1647,7 +1654,7 @@ async function directoriesView() {
   ];
   render(
     h('h2', {}, 'Annuaires'),
-    h('p', { class: 'empty' }, 'Les annuaires cibles re\u00e7oivent les ordres de provisioning. Ils sont d\u00e9finis par la configuration du d\u00e9ploiement ; un type de compte (ou un profil) en d\u00e9signe un, sinon l\'annuaire par d\u00e9faut est utilis\u00e9.'),
+    h('p', { class: 'empty' }, 'Les annuaires cibles re\u00e7oivent les ordres d\'approvisionnement. Ils sont d\u00e9finis par la configuration du d\u00e9ploiement ; un type de compte (ou un profil) en d\u00e9signe un, sinon l\'annuaire par d\u00e9faut est utilis\u00e9.'),
     h('h3', {}, 'Comptes utilisateurs (identity-manager)'),
     table(columns, im, 'Aucun annuaire configur\u00e9.'),
     h('h3', {}, 'Comptes et profils applicatifs (product-manager)'),
@@ -1703,7 +1710,7 @@ async function teamsView() {
             isAdmin() && h('button', {
               type: 'button',
               class: 'danger',
-              onclick: confirmThen(`Supprimer l'\u00e9quipe ${t.name} ?`, () =>
+              onclick: confirmThen(tr('Supprimer l\'équipe {name} ?', { name: t.name }), () =>
                 run(() => api('im', 'DELETE', `/teams/${encodeURIComponent(t.name)}`), '\u00c9quipe supprim\u00e9e.')),
             }, 'Supprimer')),
         },
@@ -1729,7 +1736,7 @@ async function teamsView() {
           parent: data.get('parent') || null,
         });
         goToTeam(created.name);
-        show(`\u00c9quipe cr\u00e9\u00e9e : ${created.name}. Ajoutez-lui des responsables et des membres.`, 'ok');
+        show(tr('Équipe créée : {name}. Ajoutez-lui des responsables et des membres.', { name: created.name }), 'ok');
       });
     });
     nodes.push(collapsible('Nouvelle \u00e9quipe', form));
@@ -1749,7 +1756,7 @@ async function teamDetail(name) {
 
   const peopleCard = (title, kind, ids) => {
     const card = h('div', { class: 'card' },
-      h('h3', {}, `${title} (${ids.length})`),
+      h('h3', {}, `${tr(title)} (${ids.length})`),
       table(
         [
           { label: 'Matricule', cell: (id) => identityLink(id), mono: true },
@@ -1767,7 +1774,7 @@ async function teamDetail(name) {
         'Aucun.'));
     if (isAdmin()) {
       const candidates = identities.filter((i) => !ids.includes(i.employeeId));
-      const select = h('select', { name: 'who', 'aria-label': `Ajouter parmi : ${title}` },
+      const select = h('select', { name: 'who', 'aria-label': tr('Ajouter parmi : {title}', { title: tr(title) }) },
         candidates.map((i) => h('option', { value: i.employeeId }, `${i.employeeId} \u2014 ${personName(i)}`)));
       card.append(h('div', { class: 'toolbar' }, select,
         h('button', {
@@ -1782,11 +1789,11 @@ async function teamDetail(name) {
   const children = teams.filter((t) => t.parent === team.name);
   const nodes = [
     h('div', { class: 'actions' }, h('button', { type: 'button', class: 'secondary', onclick: () => navigate('teams') }, '\u2190 \u00c9quipes')),
-    h('h2', {}, `\u00c9quipe ${team.name}`),
-    h('p', { class: 'empty' }, [team.description, team.parent ? `rattach\u00e9e \u00e0 ${team.parent}` : null].filter(Boolean).join(' \u00b7 ') || 'Sans description.'),
+    h('h2', {}, tr('Équipe {name}', { name: team.name })),
+    h('p', { class: 'empty' }, [team.description, team.parent ? tr('rattachée à {name}', { name: team.parent }) : null].filter(Boolean).join(' \u00b7 ') || 'Sans description.'),
   ];
   if (children.length > 0) {
-    nodes.push(h('div', { class: 'card' }, h('h3', {}, `Sous-\u00e9quipes (${children.length})`),
+    nodes.push(h('div', { class: 'card' }, h('h3', {}, tr('Sous-équipes ({count})', { count: children.length })),
       h('div', { class: 'chips' }, children.map((c) => h('span', { class: 'chip' }, teamLink(c.name))))));
   }
   nodes.push(peopleCard('Responsables', 'managers', team.managers || []), peopleCard('Membres', 'members', team.members || []));
@@ -1854,7 +1861,7 @@ function homeView() {
   const help = section('Aide', GROUPS.filter((g) => g.help));
   render(
     h('h2', {}, 'Accueil'),
-    h('p', { class: 'lead' }, `Bonjour ${session.user}. Choisissez un domaine pour commencer.`),
+    h('p', { class: 'lead' }, tr('Bonjour {user}. Choisissez un domaine pour commencer.', { user: session.user })),
     domains || admin
       ? [domains, admin, help]
       : h('p', { class: 'empty box' }, 'Aucun accès : votre compte n\'a pas de rôle sur les produits.'));
@@ -1863,7 +1870,7 @@ function homeView() {
     load().then((total) => {
       if (counter) counter.textContent = String(total);
       else if (total > 0) {
-        pending.textContent = `${total} ${text}`;
+        pending.textContent = `${total} ${tr(text)}`;
         pending.hidden = false;
       }
     }, () => {
@@ -1964,7 +1971,8 @@ function showLogin() {
     h('label', {}, 'Identifiant', h('input', { name: 'username', type: 'text', autocomplete: 'username', required: true })),
     h('label', {}, 'Mot de passe', h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true })),
     h('button', { type: 'submit' }, 'Se connecter'),
-    h('button', { type: 'button', class: 'secondary theme-toggle', 'data-theme-toggle': '', 'aria-pressed': String(document.documentElement.dataset.theme === 'cyber') }, 'Mode cyber'));
+    h('button', { type: 'button', class: 'secondary theme-toggle', 'data-theme-toggle': '', 'aria-pressed': String(document.documentElement.dataset.theme === 'cyber') }, 'Mode cyber'),
+    languageToggle('secondary lang-toggle'));
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     clearMessage();
