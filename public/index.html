@@ -8,16 +8,21 @@ SPDX-License-Identifier: EUPL-1.2
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
-    <title>ARC Console</title>
+    <meta name="theme-color" content="#0B1F33" />
+    <title>Arckit</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <script src="/theme.js"></script>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
+    <a class="skip-link" href="#main">Aller au contenu</a>
     <aside id="topbar" hidden>
       <div class="brand">
-        <span class="logo" aria-hidden="true">A</span>
-        <span class="brand-name">ARC <small>Console</small></span>
+        <img class="logo" src="/logo.svg" alt="" width="36" height="36" aria-hidden="true" />
+        <span class="brand-name">ARCKIT</span>
       </div>
       <nav id="nav" aria-label="Navigation principale"></nav>
+      <button type="button" class="ghost theme-toggle" data-theme-toggle aria-pressed="false">Mode cyber</button>
       <div class="session">
         <span class="avatar" id="avatar" aria-hidden="true"></span>
         <div class="who">
@@ -30,8 +35,9 @@ SPDX-License-Identifier: EUPL-1.2
 
     <div id="message" role="alert" hidden></div>
 
-    <main id="main"><noscript>Cette console nécessite JavaScript.</noscript></main>
+    <main id="main" tabindex="-1"><noscript>Cette console nécessite JavaScript.</noscript></main>
 
+    <script src="/guides.js" defer></script>
     <script src="/app.js" defer></script>
   </body>
 </html>

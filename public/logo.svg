@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none" stroke="#19C3D1" stroke-width="3.5" stroke-linecap="square" stroke-linejoin="miter">
+  <!-- SPDX-FileCopyrightText: 2026 Dédale Solutions -->
+  <!-- SPDX-License-Identifier: EUPL-1.2 -->
+  <title>Arckit</title>
+  <defs>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="2.6" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <path d="M0 0 H108 L128 20 V128 H20 L0 108 Z" fill="#050D17" stroke="#19C3D1" stroke-opacity="0.35" stroke-width="1.5"/>
+  <g filter="url(#glow)">
+    <circle cx="64" cy="64" r="27"/>
+    <path d="M30 98 L98 30"/>
+    <path d="M26 102 h8 v-8 M94 34 v-8 h8" stroke-width="2" stroke-opacity="0.8"/>
+  </g>
+</svg>

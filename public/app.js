@@ -60,7 +60,22 @@ function clearMessage() {
 }
 
 function render(...nodes) {
-  main.replaceChildren(...nodes);
+  main.replaceChildren(...nodes.flat(Infinity).filter((node) => node !== undefined && node !== null && node !== false));
+}
+
+/** Ouvre une fenêtre modale ; elle se retire du document à sa fermeture (bouton, Échap ou `close()`). */
+function openModal(title, content) {
+  const dialog = h('dialog', { class: 'modal' });
+  const close = () => dialog.close();
+  dialog.append(
+    h('div', { class: 'modal-head' },
+      h('h3', {}, title),
+      h('button', { type: 'button', class: 'modal-close', 'aria-label': 'Fermer', onclick: close }, '\u00d7')),
+    h('div', { class: 'modal-body' }, content));
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  return { close };
 }
 
 /** Affiche un panneau en bas de page ; un seul panneau à la fois (le précédent est remplacé). */
@@ -165,6 +180,7 @@ async function login(username, password) {
 function logout(reason) {
   session = null;
   sessionStorage.removeItem(SESSION_KEY);
+  for (const modal of document.querySelectorAll('dialog.modal')) modal.remove();
   showLogin();
   if (reason) show(reason);
 }
@@ -212,9 +228,12 @@ async function api(service, method, path, body) {
 
 let busy = false;
 
-/** Exécute une action, affiche son résultat et rafraîchit la vue (une seule action à la fois). */
-async function run(action, success) {
-  if (busy) return;
+/**
+ * Exécute une action, affiche son résultat et rafraîchit la vue (une seule action à la fois).
+ * Retourne true en cas de succès ; `onError` remplace l'affichage par défaut (ex. erreur dans une modale).
+ */
+async function run(action, success, onError) {
+  if (busy) return false;
   busy = true;
   document.body.classList.add('busy');
   clearMessage();
@@ -222,8 +241,10 @@ async function run(action, success) {
     await action();
     if (success) show(success, 'ok');
     await currentView();
+    return true;
   } catch (error) {
-    if (session) show(error.message);
+    if (session) (onError || show)(error.message);
+    return false;
   } finally {
     busy = false;
     document.body.classList.remove('busy');
@@ -281,23 +302,39 @@ const startsLater = (entity) => Boolean(entity.startDate) && entity.startDate > 
 const hasPending = (entity) => startsLater(entity) || (Boolean(entity.endDate) && entity.endDate >= today());
 
 function lifecycleBadge(entity) {
-  if (startsLater(entity)) return h('span', { class: 'badge warn' }, `création le ${entity.startDate}`);
+  if (startsLater(entity)) {
+    return h('span', { class: 'badge warn' }, `création le ${entity.startDate}${entity.enableDate && entity.enableDate > entity.startDate ? `, activation le ${entity.enableDate}` : ''}`);
+  }
   if (entity.endDate && entity.endDate < today()) return h('span', { class: 'badge' }, `expiré (fin ${entity.endDate})`);
+  if (entity.enableDate && entity.enableDate > today()) return h('span', { class: 'badge warn' }, `désactivé, activation le ${entity.enableDate}`);
+  if (entity.disableDate && entity.disableDate <= today()) {
+    return h('span', { class: 'badge warn' }, `désactivé${entity.endDate ? `, suppression le ${entity.endDate}` : ''}`);
+  }
+  if (entity.disableDate) return h('span', { class: 'badge' }, `actif, désactivation le ${entity.disableDate}${entity.endDate ? `, suppression le ${entity.endDate}` : ''}`);
   if (entity.endDate) return h('span', { class: 'badge' }, `actif jusqu'au ${entity.endDate}`);
   return h('span', { class: 'badge ok' }, 'actif');
 }
 
-/** Champs date de début / fin optionnels ; `read()` retourne `{ startDate, endDate }` (null si vide). */
-function datesFields(values = {}) {
+/** Champs date de début / fin optionnels ; `read()` retourne `{ startDate, endDate }` (null si vide). `withState` ajoute l'activation et la désactivation du compte. */
+function datesFields(values = {}, withState = false) {
   const start = h('input', { type: 'date', name: 'startDate', value: values.startDate || '' });
   const end = h('input', { type: 'date', name: 'endDate', value: values.endDate || '' });
+  const enable = withState && h('input', { type: 'date', name: 'enableDate', value: values.enableDate || '' });
+  const disable = withState && h('input', { type: 'date', name: 'disableDate', value: values.disableDate || '' });
   return {
     element: h('div', { class: 'form-grid' },
-      h('label', {}, 'Début (vide : immédiat)', start),
-      h('label', {}, 'Fin (vide : sans fin)', end)),
+      h('label', {}, 'Début = création (vide : immédiat)', start),
+      h('label', {}, 'Fin = suppression (vide : sans fin)', end),
+      withState && h('label', {}, 'Activation (vide : à la création)', enable),
+      withState && h('label', {}, 'Désactivation (vide : à la suppression)', disable)),
     read() {
       if (start.value && end.value && end.value < start.value) {
         throw new Error('La date de fin doit être postérieure à la date de début.');
+      }
+      if (withState) {
+        if (enable.value && start.value && enable.value < start.value) throw new Error('L\'activation ne peut pas précéder la création.');
+        if (disable.value && end.value && disable.value > end.value) throw new Error('La désactivation ne peut pas suivre la suppression.');
+        return { startDate: start.value || null, endDate: end.value || null, enableDate: enable.value || null, disableDate: disable.value || null };
       }
       return { startDate: start.value || null, endDate: end.value || null };
     },
@@ -305,8 +342,8 @@ function datesFields(values = {}) {
 }
 
 /** Formulaire de modification des dates ; `path` est la route PUT .../dates de l'entité. */
-function datesEditor(service, path, title, entity) {
-  const dates = datesFields(entity);
+function datesEditor(service, path, title, entity, withState = false) {
+  const dates = datesFields(entity, withState);
   const form = h('form', { class: 'card' },
     h('h3', {}, title),
     h('p', { class: 'empty' }, 'Les ordres planifiés sont recalculés : l\'ancienne planification en attente est annulée.'),
@@ -416,16 +453,26 @@ async function productsView() {
   render(...nodes);
 }
 
-function profileForm(product) {
+async function profileForm(product) {
+  let directories;
+  try {
+    directories = await api('pm', 'GET', '/directories');
+  } catch (error) {
+    if (session) show(error.message);
+    return;
+  }
   const dates = datesFields();
   const select = h('select', { name: 'scope' }, SCOPES.map((s) => h('option', { value: s, selected: s === 'TIER2' }, s)));
+  const directory = h('select', { name: 'directory' },
+    directories.map((d) => h('option', { value: d.id, selected: d.primary }, directoryLabel(d))));
   const form = h('form', { class: 'card' },
     h('h3', {}, `Nouveau profil pour ${product.name}`),
-    h('p', { class: 'empty' }, 'La création du profil provisionne le droit correspondant dans l\'annuaire.'),
+    h('p', { class: 'empty' }, 'La création du profil provisionne le droit correspondant dans l\'annuaire choisi.'),
     h('div', { class: 'form-grid' },
       h('label', {}, 'Nom du profil', h('input', { name: 'name', required: true })),
       h('label', {}, 'Description', h('input', { name: 'description' })),
-      h('label', {}, 'Périmètre (niveau d\'administration)', select)),
+      h('label', {}, 'Périmètre (niveau d\'administration)', select),
+      directories.length > 1 && h('label', {}, 'Annuaire cible', directory)),
     h('p', { class: 'empty' }, 'TIER0 : infrastructure d\'identité (annuaire, contrôleurs de domaine) ; TIER1 : serveurs et applications ; TIER2 : postes et utilisateurs standard.'),
     dates.element,
     h('button', { type: 'submit' }, 'Créer le profil'));
@@ -436,6 +483,7 @@ function profileForm(product) {
       name: data.get('name').trim(),
       description: data.get('description').trim(),
       scope: data.get('scope'),
+      ...(directories.length > 1 ? { directory: data.get('directory') } : {}),
       ...dates.read(),
     }), 'Profil créé, ordre de provisioning publié.');
   });
@@ -451,6 +499,7 @@ function profilesPanel(product) {
       [
         { label: 'Profil', cell: (x) => x.name, mono: true },
         { label: 'Périmètre', cell: (x) => x.scope || '' },
+        { label: 'Annuaire', cell: (x) => x.directory || '\u2014', mono: true },
         { label: 'Début', cell: (x) => x.startDate || '—' },
         { label: 'Fin', cell: (x) => x.endDate || '—' },
         { label: 'Statut', cell: (x) => lifecycleBadge(x) },
@@ -473,6 +522,245 @@ function profilesPanel(product) {
     ),
     h('div', { class: 'actions' }, h('button', { type: 'button', class: 'secondary', onclick: () => panel.remove() }, 'Fermer')));
   openPanel(panel);
+}
+
+// --- Vue : quotas ----------------------------------------------------------------------------
+
+/**
+ * Quotas par produit : nombre maximal de comptes applicatifs (par type et annuaire) ou de groupes de sécurité (par
+ * annuaire). Le critère absent élargit la règle ; la règle la plus fine s'applique. Quota atteint : plus aucune
+ * création, pour personne ; l'administrateur relève le quota, le responsable peut en faire la demande.
+ */
+const isQuotaAdmin = () => session.roles.includes('ARC_ADMIN');
+
+function quotaScope(quota) {
+  const directory = quota.directory ? `annuaire ${quota.directory}` : 'tous les annuaires';
+  if (quota.kind === 'GROUP') return `Groupes de sécurité, ${directory}`;
+  return `Comptes ${quota.accountType ? `de type ${quota.accountType}` : 'de tous types'}, ${directory}`;
+}
+
+function quotaQuery(quota) {
+  const query = new URLSearchParams({ kind: quota.kind });
+  if (quota.accountType) query.set('accountType', quota.accountType);
+  if (quota.directory) query.set('directory', quota.directory);
+  return query.toString();
+}
+
+function quotaMessage(notification) {
+  const scope = quotaScope(notification);
+  switch (notification.eventType) {
+    case 'REACHED': return `Quota atteint (${notification.max}) : ${scope}. Plus aucune création n'est possible ; demandez une augmentation.`;
+    case 'REFUSED': return `Création refusée, quota atteint (${notification.max}) : ${scope}.`;
+    case 'INCREASED': return `Quota relevé à ${notification.max} : ${scope}.`;
+    case 'REJECTED': return `Demande d'augmentation refusée (quota maintenu à ${notification.max}) : ${scope}.`;
+    default: return scope;
+  }
+}
+
+const REQUEST_STATUS = { PENDING: 'en attente', APPROVED: 'acceptée', REJECTED: 'refusée' };
+
+/** Formulaire d'une règle : nature, type de compte, annuaire et limite. `onSubmit` reçoit la règle saisie. */
+function quotaRuleForm(types, directories, submitLabel, onSubmit) {
+  const kind = h('select', { name: 'kind' },
+    h('option', { value: 'ACCOUNT' }, 'Comptes applicatifs'),
+    h('option', { value: 'GROUP' }, 'Groupes de sécurité'));
+  const type = h('select', { name: 'accountType' },
+    h('option', { value: '' }, 'Tous les types'),
+    types.map((t) => h('option', { value: t.name }, t.name)));
+  const directory = h('select', { name: 'directory' },
+    h('option', { value: '' }, 'Tous les annuaires'),
+    directories.map((d) => h('option', { value: d.id }, directoryLabel(d))));
+  const max = h('input', { name: 'max', type: 'number', min: '0', required: true });
+  const syncKind = () => {
+    type.disabled = kind.value === 'GROUP';
+    if (type.disabled) type.value = '';
+  };
+  kind.addEventListener('change', syncKind);
+  syncKind();
+  const form = h('form', {},
+    h('div', { class: 'form-grid' },
+      h('label', {}, 'Quota sur', kind),
+      h('label', {}, 'Type de compte', type),
+      h('label', {}, 'Annuaire cible', directory),
+      h('label', {}, 'Limite', max)),
+    h('button', { type: 'submit' }, submitLabel));
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    onSubmit({ kind: kind.value, accountType: type.value || null, directory: directory.value || null, max: Number(max.value) });
+  });
+  return form;
+}
+
+/** Demande d'augmentation d'un quota par le responsable du produit. */
+function increaseModal(product, quota) {
+  const requested = h('input', { name: 'requestedMax', type: 'number', min: String(quota.max + 1), value: String(quota.max + 1), required: true });
+  const form = h('form', {});
+  const footer = modalFooter('Envoyer la demande', () => modal);
+  form.append(
+    h('p', { class: 'empty' }, `${quotaScope(quota)} : ${quota.used} utilisé(s) sur ${quota.max}.`),
+    h('div', { class: 'form-grid' },
+      h('label', {}, 'Nouvelle limite souhaitée', requested),
+      h('label', {}, 'Motif', h('input', { name: 'reason', maxlength: '500' }))),
+    footer.footer);
+  const modal = openModal(`Augmenter un quota de ${product}`, form);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    footer.reset();
+    const data = new FormData(form);
+    const done = await run(() => api('pm', 'POST', `/products/${encodeURIComponent(product)}/quota-requests`, {
+      kind: quota.kind,
+      accountType: quota.accountType,
+      directory: quota.directory,
+      requestedMax: Number(data.get('requestedMax')),
+      reason: data.get('reason').trim() || null,
+    }), 'Demande envoyée à l\'administrateur.', footer.fail);
+    if (done) modal.close();
+  });
+}
+
+/** Décision de l'administrateur sur une demande : validation (limite modifiable) ou refus. */
+function decisionModal(request, approve) {
+  const max = h('input', { name: 'max', type: 'number', min: '0', value: String(request.requestedMax), required: true });
+  const form = h('form', {});
+  const footer = modalFooter(approve ? 'Valider' : 'Refuser', () => modal);
+  form.append(
+    h('p', { class: 'empty' }, `${request.product} : ${quotaScope(request)}, de ${request.currentMax} à ${request.requestedMax}.${request.reason ? ` Motif : ${request.reason}` : ''}`),
+    h('div', { class: 'form-grid' },
+      approve && h('label', {}, 'Nouvelle limite', max),
+      h('label', {}, 'Commentaire', h('input', { name: 'comment', maxlength: '500' }))),
+    footer.footer);
+  const modal = openModal(approve ? 'Valider la demande' : 'Refuser la demande', form);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    footer.reset();
+    const data = new FormData(form);
+    const body = { max: approve ? Number(data.get('max')) : null, comment: data.get('comment').trim() || null };
+    const done = await run(
+      () => api('pm', 'POST', `/quota-requests/${request.id}/${approve ? 'approve' : 'reject'}`, body),
+      approve ? 'Quota relevé.' : 'Demande refusée.', footer.fail);
+    if (done) modal.close();
+  });
+}
+
+async function quotasView() {
+  const [products, requests, notifications, defaults, types, directories] = await Promise.all([
+    api('pm', 'GET', '/products'),
+    api('pm', 'GET', '/quota-requests'),
+    api('pm', 'GET', '/quota-notifications?unread=true'),
+    api('pm', 'GET', '/quota-defaults'),
+    api('pm', 'GET', '/account-types'),
+    api('pm', 'GET', '/directories'),
+  ]);
+  const usages = await Promise.all(products.map((p) => api('pm', 'GET', `/products/${encodeURIComponent(p.name)}/quotas`)));
+
+  const nodes = [
+    h('h2', {}, 'Quotas'),
+    h('p', { class: 'lead' }, 'Le quota est porté par le produit. Quand il est atteint, plus aucun compte ni groupe ne peut être créé : seul l\'administrateur relève la limite, éventuellement après une demande du responsable.'),
+  ];
+
+  nodes.push(
+    h('h3', {}, 'À savoir'),
+    table(
+      [
+        { label: 'Produit', cell: (n) => n.product, mono: true },
+        { label: 'Information', cell: (n) => quotaMessage(n) },
+        { label: 'Date', cell: (n) => String(n.createdAt || '').slice(0, 16).replace('T', ' ') },
+        {
+          label: '',
+          cell: (n) => canWriteProduct(n.product) && h('button', {
+            type: 'button',
+            class: 'secondary',
+            onclick: () => run(() => api('pm', 'POST', `/products/${encodeURIComponent(n.product)}/quota-notifications/${n.id}/read`), 'Marqué comme lu.'),
+          }, 'Marquer comme lu'),
+        },
+      ],
+      notifications,
+      'Aucune information de quota non lue.',
+    ));
+
+  nodes.push(
+    h('h3', {}, 'Demandes d\'augmentation'),
+    table(
+      [
+        { label: 'Produit', cell: (r) => r.product, mono: true },
+        { label: 'Quota', cell: (r) => quotaScope(r) },
+        { label: 'Limite', cell: (r) => `${r.currentMax} \u2192 ${r.approvedMax ?? r.requestedMax}` },
+        { label: 'Motif', cell: (r) => r.reason || '\u2014' },
+        { label: 'État', cell: (r) => h('span', { class: `badge${r.status === 'APPROVED' ? ' ok' : r.status === 'PENDING' ? ' warn' : ''}` }, REQUEST_STATUS[r.status] || r.status) },
+        { label: 'Demandeur', cell: (r) => r.requestedBy || '\u2014' },
+        {
+          label: '',
+          cell: (r) => isQuotaAdmin() && r.status === 'PENDING' && h('div', { class: 'actions' },
+            h('button', { type: 'button', onclick: () => decisionModal(r, true) }, 'Valider'),
+            h('button', { type: 'button', class: 'danger', onclick: () => decisionModal(r, false) }, 'Refuser')),
+        },
+      ],
+      requests,
+      'Aucune demande d\'augmentation.',
+    ));
+
+  const pendingFor = (product, quota) => requests.some((r) => r.status === 'PENDING' && r.product === product
+    && r.kind === quota.kind && (r.accountType || null) === (quota.accountType || null) && (r.directory || null) === (quota.directory || null));
+
+  products.forEach((product, index) => {
+    const usage = usages[index];
+    const card = h('section', { class: 'card' },
+      h('h3', {}, product.name),
+      table(
+        [
+          { label: 'Quota', cell: (q) => quotaScope(q) },
+          { label: 'Utilisé', cell: (q) => h('span', { class: `badge${q.reached ? ' warn' : ' ok'}` }, `${q.used} / ${q.max}`) },
+          {
+            label: '',
+            cell: (q) => h('div', { class: 'actions' },
+              canWriteProduct(product.name) && q.reached && !pendingFor(product.name, q)
+                && h('button', { type: 'button', class: 'secondary', onclick: () => increaseModal(product.name, q) }, 'Demander une augmentation'),
+              canWriteProduct(product.name) && q.reached && pendingFor(product.name, q)
+                && h('span', { class: 'badge warn' }, 'demande en attente'),
+              isQuotaAdmin() && h('button', {
+                type: 'button',
+                class: 'danger',
+                onclick: confirmThen(`Supprimer ce quota (${quotaScope(q)}) ? Sans règle, la création n'est plus limitée.`, () =>
+                  run(() => api('pm', 'DELETE', `/products/${encodeURIComponent(product.name)}/quotas?${quotaQuery(q)}`), 'Quota supprimé.')),
+              }, 'Supprimer')),
+          },
+        ],
+        usage,
+        'Aucun quota : la création n\'est pas limitée.',
+      ));
+    if (isQuotaAdmin()) {
+      card.append(collapsible('Fixer un quota', quotaRuleForm(types, directories, 'Enregistrer', (rule) =>
+        run(() => api('pm', 'PUT', `/products/${encodeURIComponent(product.name)}/quotas`, rule), 'Quota enregistré.')), false));
+    }
+    nodes.push(card);
+  });
+
+  const defaultsCard = h('section', { class: 'card' },
+    h('h3', {}, 'Valeurs par défaut des nouveaux produits'),
+    h('p', { class: 'empty' }, 'Copiées dans les quotas de chaque produit à sa création ; les produits existants ne changent pas.'),
+    table(
+      [
+        { label: 'Quota', cell: (q) => quotaScope(q) },
+        { label: 'Limite', cell: (q) => String(q.max) },
+        {
+          label: '',
+          cell: (q) => isQuotaAdmin() && h('button', {
+            type: 'button',
+            class: 'danger',
+            onclick: confirmThen('Supprimer cette valeur par défaut ?', () =>
+              run(() => api('pm', 'DELETE', `/quota-defaults?${quotaQuery(q)}`), 'Valeur par défaut supprimée.')),
+          }, 'Supprimer'),
+        },
+      ],
+      defaults,
+      'Aucune valeur par défaut : les nouveaux produits ne sont pas limités.',
+    ));
+  if (isQuotaAdmin()) {
+    defaultsCard.append(collapsible('Ajouter une valeur par défaut', quotaRuleForm(types, directories, 'Enregistrer', (rule) =>
+      run(() => api('pm', 'PUT', '/quota-defaults', rule), 'Valeur par défaut enregistrée.')), false));
+  }
+  nodes.push(defaultsCard);
+  render(...nodes);
 }
 
 // --- Vue générique : comptes -----------------------------------------------------------------
@@ -538,6 +826,7 @@ function accountColumns(config, typeByName, showLink = true) {
   return [
     { label: 'Compte', cell: (a) => a.identifier, mono: true },
     { label: 'Type', cell: (a) => a.type },
+    { label: 'Annuaire', cell: (a) => a.directory || '\u2014', mono: true },
     showLink && {
       label: config.link.label,
       cell: (a) => {
@@ -560,7 +849,7 @@ function accountColumns(config, typeByName, showLink = true) {
               h('button', {
                 type: 'button',
                 class: 'secondary',
-                onclick: () => datesEditor(config.service, `${path(a)}/dates`, `Dates de ${a.identifier}`, a),
+                onclick: () => datesEditor(config.service, `${path(a)}/dates`, `Dates de ${a.identifier}`, a, config.service === 'im'),
               }, 'Dates'),
               hasPending(a) && pendingButton(config.service, path(a), `le compte ${a.identifier}`),
               h('button', {
@@ -740,7 +1029,7 @@ function openIdentity(employeeId) {
 /** Fiche d'une identité : informations, comptes (avec leurs actions) et contrats. */
 async function identityDetail(employeeId) {
   const id = encodeURIComponent(employeeId);
-  const [identity, accountTypes, accounts, contractTypes, contracts, assignments, rights, activities, roles] = await Promise.all([
+  const [identity, accountTypes, accounts, contractTypes, contracts, assignments, rights, activities, roles, teams] = await Promise.all([
     api('im', 'GET', `/identities/${id}`),
     api('im', 'GET', '/account-types'),
     api('im', 'GET', `/identities/${id}/accounts`),
@@ -750,6 +1039,7 @@ async function identityDetail(employeeId) {
     api('im', 'GET', `/identities/${id}/rights`),
     api('im', 'GET', '/activities'),
     api('im', 'GET', '/roles'),
+    api('im', 'GET', `/identities/${id}/teams`),
   ]);
   const typeByName = new Map(accountTypes.map((t) => [t.name, t]));
   const name = [identity.firstName, identity.lastName].filter(Boolean).join(' ');
@@ -758,6 +1048,16 @@ async function identityDetail(employeeId) {
     h('h3', {}, `Comptes (${accounts.length})`),
     table(accountColumns(userAccounts, typeByName, false), accounts, 'Aucun compte pour cette identité.'));
   if (canWrite() && accountTypes.length > 0) accountsCard.append(accountCreator(userAccounts, accountTypes, identity.employeeId));
+
+  const teamsCard = h('div', { class: 'card' },
+    h('h3', {}, `Équipes (${teams.length})`),
+    table(
+      [
+        { label: 'Équipe', cell: (t) => teamLink(t.name), mono: true },
+        { label: 'Rôle', cell: (t) => ((t.managers || []).includes(identity.employeeId) ? h('span', { class: 'badge ok' }, 'responsable') : 'membre') },
+      ],
+      teams,
+      'Cette identité n\'appartient à aucune équipe.'));
 
   const contractsCard = h('div', { class: 'card' },
     h('h3', {}, `Contrats (${contracts.length})`),
@@ -790,6 +1090,7 @@ async function identityDetail(employeeId) {
     h('h2', {}, `Identité ${identity.employeeId}`),
     h('p', { class: 'empty' }, [name, identity.email].filter(Boolean).join(' \u00b7 ') || 'Sans nom ni e-mail.'),
     accountsCard,
+    teamsCard,
     contractsCard,
     rightsCard(identity, contracts, assignments, rights, activities, roles, accountTypes.filter((t) => t.kind === 'USER')),
   );
@@ -837,6 +1138,7 @@ async function typesView() {
     { label: 'Nom', cell: (t) => t.name },
     { label: 'Nature', cell: (t) => h('span', { class: `badge ${String(t.kind).toLowerCase()}` }, t.kind) },
     { label: 'Expression régulière', cell: (t) => t.pattern, mono: true },
+    { label: 'Annuaire', cell: (t) => t.directory || 'par défaut', mono: true },
     { label: 'Métadonnées', cell: fields },
   ];
   const userColumns = [
@@ -861,64 +1163,170 @@ async function typesView() {
 /** Les rôles et activités peuvent porter des droits TIER0 : seuls les administrateurs les modifient. */
 const isAdmin = () => session.roles.includes('ARC_ADMIN');
 
-/** Une ligne par élément, colonnes séparées par « | » ; les lignes vides sont ignorées. */
-function parseLines(text, columns, label) {
-  return text.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
-    const parts = line.split('|').map((p) => p.trim());
-    if (parts.length !== columns.length || parts.some((p) => !p)) {
-      throw new Error(`Ligne invalide « ${line} » : ${label}.`);
-    }
-    return Object.fromEntries(columns.map((c, i) => [c, parts[i]]));
+const SCOPE_LABELS = {
+  TIER0: 'TIER0 \u2014 infrastructure d\'identité',
+  TIER1: 'TIER1 \u2014 serveurs et applications',
+  TIER2: 'TIER2 \u2014 postes et utilisateurs standard',
+};
+
+const pageHead = (title, action) => h('div', { class: 'page-head' }, h('h2', {}, title), action);
+
+/**
+ * Éditeur de liste : tableau des éléments déjà ajoutés, bouton « Retirer » par ligne et bouton d'ajout.
+ * `pick(list, add)` ouvre le sélecteur d'un nouvel élément et appelle `add(item)` à sa validation.
+ */
+function itemsEditor({ label, items, columns, addLabel, empty, pick }) {
+  const list = [...items];
+  const box = h('div', { class: 'items-editor' });
+  const draw = () => {
+    const remove = {
+      label: '',
+      cell: (item) => h('button', { type: 'button', class: 'danger', onclick: () => { list.splice(list.indexOf(item), 1); draw(); } }, 'Retirer'),
+    };
+    box.replaceChildren(
+      h('div', { class: 'items-head' },
+        h('strong', {}, `${label} (${list.length})`),
+        h('button', { type: 'button', class: 'secondary', onclick: () => pick(list, (item) => { list.push(item); draw(); }) }, addLabel)),
+      table([...columns, remove], list, empty));
+  };
+  draw();
+  return { element: box, items: () => [...list] };
+}
+
+/** Pied de modale : message d'erreur et boutons ; `fail(message)` affiche l'erreur dans la modale. */
+function modalFooter(submitLabel, modalRef) {
+  const error = h('p', { class: 'modal-error', role: 'alert', hidden: true });
+  const fail = (message) => { error.textContent = message; error.hidden = false; };
+  const footer = h('div', {},
+    error,
+    h('div', { class: 'actions modal-actions' },
+      h('button', { type: 'button', class: 'secondary', onclick: () => modalRef().close() }, 'Annuler'),
+      h('button', { type: 'submit' }, submitLabel)));
+  return { footer, fail, reset: () => { error.hidden = true; } };
+}
+
+let datalistSeq = 0;
+
+/** Sélecteur d'entitlement : système en liste déroulante (ou saisie libre), nom avec suggestions. */
+function entitlementPicker(known, current, add) {
+  const OTHER = '__other__';
+  const systems = [...new Set(known.map((e) => e.system))].sort();
+  const select = h('select', { name: 'systemChoice' },
+    systems.map((s) => h('option', { value: s }, s)),
+    h('option', { value: OTHER }, 'Autre système\u2026'));
+  const custom = h('input', { name: 'systemCustom', maxlength: '200', placeholder: 'ex. ldap://LDAP01' });
+  const customRow = h('label', {}, 'Nom du système', custom);
+  const listId = `entitlement-names-${++datalistSeq}`;
+  const suggestions = h('datalist', { id: listId });
+  const name = h('input', { name: 'name', required: true, list: listId, autocomplete: 'off', maxlength: '200', placeholder: 'Choisir ou saisir un nom' });
+  const typed = () => systems.length === 0 || select.value === OTHER;
+  const refresh = () => {
+    customRow.hidden = !typed();
+    custom.required = typed();
+    const names = known.filter((e) => e.system === select.value).map((e) => e.name);
+    suggestions.replaceChildren(...[...new Set(names)].sort().map((n) => h('option', { value: n })));
+  };
+  select.addEventListener('change', refresh);
+  refresh();
+  const form = h('form', {},
+    systems.length > 0 && h('label', {}, 'Système', select),
+    customRow,
+    h('label', {}, 'Nom de l\'entitlement (groupe, profil\u2026)', name, suggestions),
+    h('p', { class: 'empty' }, 'Les systèmes et noms proposés sont ceux déjà utilisés par les rôles existants.'));
+  const { footer, fail, reset } = modalFooter('Ajouter', () => modal);
+  form.append(footer);
+  const modal = openModal('Ajouter un entitlement', form);
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    reset();
+    const item = { system: (typed() ? custom.value : select.value).trim(), name: name.value.trim() };
+    if (!item.system || !item.name) return fail('Le système et le nom sont obligatoires.');
+    if (current.some((e) => e.system === item.system && e.name === item.name)) return fail('Cet entitlement est déjà dans le rôle.');
+    add(item);
+    modal.close();
   });
 }
 
-const formatLines = (items, columns) => (items || []).map((item) => columns.map((c) => item[c]).join(' | ')).join('\n');
-
-const ENTITLEMENT_COLUMNS = ['system', 'name'];
-const LINE_COLUMNS = ['role', 'accountType'];
-
-/** Formulaire de création ou de modification (si `existing`) d'un rôle. */
-function roleForm(existing) {
-  const scope = h('select', { name: 'scope' }, SCOPES.map((s) => h('option', { value: s, selected: s === (existing ? existing.scope : 'TIER2') }, s)));
-  const form = h('form', { class: existing ? 'card' : undefined },
-    existing && h('h3', {}, `Modifier le rôle ${existing.name}`),
+/** Modale de création ou de modification (si `existing`) d'un rôle. */
+function roleModal(existing, known, userTypes = []) {
+  const accountType = h('select', { name: 'accountType' },
+    h('option', { value: '' }, 'Aucun (précisé à chaque délivrance)'),
+    userTypes.map((t) => h('option', { value: t.name, selected: Boolean(existing) && existing.accountType === t.name }, t.directory ? `${t.name} (${t.directory})` : t.name)));
+  const lc = (existing && existing.lifecycle) || {};
+  const days = (name, value) => h('input', { name, type: 'number', min: '0', max: '3650', step: '1', value: value == null ? '' : String(value), placeholder: 'défaut' });
+  const lifecycle = h('div', { class: 'form-grid' },
+    h('label', {}, 'Création x jours avant le début', days('createLeadDays', lc.createLeadDays)),
+    h('label', {}, 'Activation y jours avant (≤ x, défaut x)', days('enableLeadDays', lc.enableLeadDays)),
+    h('label', {}, 'Désactivation a jours après la fin', days('disableDelayDays', lc.disableDelayDays)),
+    h('label', {}, 'Suppression b jours après la fin (≥ a)', days('deleteDelayDays', lc.deleteDelayDays)));
+  const scope = h('select', { name: 'scope' }, SCOPES.map((s) => h('option', { value: s, selected: s === (existing ? existing.scope : 'TIER2') }, SCOPE_LABELS[s])));
+  const entitlements = itemsEditor({
+    label: 'Entitlements',
+    items: existing ? existing.entitlements || [] : [],
+    columns: [{ label: 'Système', cell: (e) => e.system, mono: true }, { label: 'Nom', cell: (e) => e.name, mono: true }],
+    addLabel: '+ Ajouter un entitlement',
+    empty: 'Aucun entitlement : ajoutez-en au moins un pour que le rôle délivre un droit.',
+    pick: (list, add) => entitlementPicker(known, list, add),
+  });
+  const { footer, fail, reset } = modalFooter(existing ? 'Enregistrer' : 'Créer le rôle', () => modal);
+  const form = h('form', {},
     h('div', { class: 'form-grid' },
-      h('label', {}, 'Nom', h('input', { name: 'name', value: existing ? existing.name : '', required: true, disabled: Boolean(existing), pattern: '[a-z0-9][a-z0-9._-]*' })),
-      h('label', {}, 'Description', h('input', { name: 'description', value: existing ? existing.description || '' : '' })),
+      h('label', {}, 'Nom', h('input', { name: 'name', value: existing ? existing.name : '', required: true, disabled: Boolean(existing), pattern: '[a-z0-9][a-z0-9._-]*', title: 'minuscules, chiffres, point, tiret et souligné' })),
       h('label', {}, 'Périmètre', scope)),
-    h('label', {}, 'Entitlements (un par ligne : système | nom)',
-      h('textarea', { name: 'entitlements', rows: '4' }, formatLines(existing && existing.entitlements, ENTITLEMENT_COLUMNS))),
-    h('div', { class: 'actions' },
-      h('button', { type: 'submit' }, existing ? 'Enregistrer' : 'Créer'),
-      existing && h('button', { type: 'button', class: 'secondary', onclick: () => form.remove() }, 'Annuler')));
-  form.addEventListener('submit', (event) => {
+    h('label', {}, 'Description', h('input', { name: 'description', value: existing ? existing.description || '' : '' })),
+    h('label', {}, 'Compte délivré (type de compte, donc annuaire cible)', accountType),
+    h('p', { class: 'empty' }, 'Qui reçoit ce rôle obtient le compte de ce type s\'il ne l\'a pas. Quand plus aucun rôle ne lui donne ce compte, il est désactivé puis supprimé selon la règle ci-dessous (jours calendaires, vide = défaut : x = 0, y = x, b = 0, a = b).'),
+    lifecycle,
+    entitlements.element,
+    footer);
+  const modal = openModal(existing ? `Modifier le rôle ${existing.name}` : 'Nouveau rôle', form);
+  form.addEventListener('submit', async (event) => {
     event.preventDefault();
+    reset();
     const data = new FormData(form);
-    run(async () => {
-      const body = {
-        name: existing ? existing.name : data.get('name').trim(),
-        description: data.get('description').trim() || null,
-        scope: data.get('scope'),
-        entitlements: parseLines(data.get('entitlements'), ENTITLEMENT_COLUMNS, 'attendu : système | nom'),
-      };
+    const body = {
+      name: existing ? existing.name : data.get('name').trim(),
+      description: data.get('description').trim() || null,
+      scope: data.get('scope'),
+      entitlements: entitlements.items(),
+      accountType: data.get('accountType') || null,
+      lifecycle: ['createLeadDays', 'enableLeadDays', 'disableDelayDays', 'deleteDelayDays'].reduce((acc, k) => {
+        const v = String(data.get(k) || '').trim();
+        acc[k] = v === '' ? null : Number(v);
+        return acc;
+      }, {}),
+    };
+    const done = await run(async () => {
       if (existing) await api('im', 'PUT', `/roles/${encodeURIComponent(existing.name)}`, body);
       else await api('im', 'POST', '/roles', body);
-    }, existing ? 'Rôle modifié.' : 'Rôle créé.');
+    }, existing ? 'Rôle modifié.' : 'Rôle créé.', fail);
+    if (done) modal.close();
   });
-  return form;
+}
+
+/** Règle de cycle de vie d'un rôle, en clair. */
+function lifecycleText(lc) {
+  const x = lc && lc.createLeadDays != null ? lc.createLeadDays : 0;
+  const y = lc && lc.enableLeadDays != null ? lc.enableLeadDays : x;
+  const b = lc && lc.deleteDelayDays != null ? lc.deleteDelayDays : 0;
+  const a = lc && lc.disableDelayDays != null ? lc.disableDelayDays : b;
+  return `création J-${x}, activation J-${y} · désactivation J+${a}, suppression J+${b}`;
 }
 
 async function rolesView() {
-  const roles = await api('im', 'GET', '/roles');
+  const [roles, allTypes] = await Promise.all([api('im', 'GET', '/roles'), api('im', 'GET', '/account-types')]);
+  const userTypes = allTypes.filter((t) => t.kind === 'USER');
+  const known = roles.flatMap((r) => r.entitlements || []);
   const columns = [
     { label: 'Nom', cell: (r) => r.name, mono: true },
     { label: 'Description', cell: (r) => r.description || '' },
-    { label: 'Périmètre', cell: (r) => h('span', { class: 'badge' }, r.scope) },
+    { label: 'Périmètre', cell: (r) => h('span', { class: `badge tier-${String(r.scope).toLowerCase()}` }, r.scope) },
+    { label: 'Compte', cell: (r) => (r.accountType ? h('div', {}, h('span', { class: 'badge' }, r.accountType), h('div', { class: 'empty' }, lifecycleText(r.lifecycle))) : '') },
     { label: 'Entitlements', cell: (r) => h('div', { class: 'chips' }, (r.entitlements || []).map((e) => h('span', { class: 'chip' }, `${e.system} : ${e.name}`))) },
     {
       label: '',
       cell: (r) => isAdmin() && h('div', { class: 'actions' },
-        h('button', { type: 'button', class: 'secondary', onclick: () => openPanel(roleForm(r)) }, 'Modifier'),
+        h('button', { type: 'button', class: 'secondary', onclick: () => roleModal(r, known, userTypes) }, 'Modifier'),
         h('button', {
           type: 'button',
           class: 'danger',
@@ -926,53 +1334,89 @@ async function rolesView() {
         }, 'Supprimer')),
     },
   ];
-  const nodes = [
-    h('h2', {}, 'Rôles'),
+  render(
+    pageHead('Rôles', isAdmin() && h('button', { type: 'button', onclick: () => roleModal(undefined, known, userTypes) }, '+ Nouveau rôle')),
     h('p', { class: 'empty' }, 'Un rôle est un ensemble d\'entitlements avec un périmètre déclaré. Il est délivré à une identité par une activité ou une assignation directe.'),
     table(columns, roles, 'Aucun rôle.'),
-  ];
-  if (isAdmin()) nodes.push(collapsible('Nouveau rôle', roleForm()));
-  render(...nodes);
+  );
 }
 
-/** Formulaire de création ou de modification (si `existing`) d'une activité. */
-function activityForm(existing) {
-  const form = h('form', { class: existing ? 'card' : undefined },
-    existing && h('h3', {}, `Modifier l'activité ${existing.name}`),
-    h('div', { class: 'form-grid' },
-      h('label', {}, 'Nom', h('input', { name: 'name', value: existing ? existing.name : '', required: true, disabled: Boolean(existing), pattern: '[a-z0-9][a-z0-9._-]*' })),
-      h('label', {}, 'Description', h('input', { name: 'description', value: existing ? existing.description || '' : '' }))),
-    h('label', {}, 'Rôles délivrés (un par ligne : rôle | type de compte)',
-      h('textarea', { name: 'lines', rows: '4', required: true }, formatLines(existing && existing.lines, LINE_COLUMNS))),
-    h('div', { class: 'actions' },
-      h('button', { type: 'submit' }, existing ? 'Enregistrer' : 'Créer'),
-      existing && h('button', { type: 'button', class: 'secondary', onclick: () => form.remove() }, 'Annuler')));
+/** Sélecteur d'une ligne d'activité : rôle et type de compte en listes déroulantes. */
+function linePicker(roles, accountTypes, current, add) {
+  const role = h('select', { name: 'role', required: true }, roles.map((r) => h('option', { value: r.name }, `${r.name} (${r.scope})`)));
+  const accountType = h('select', { name: 'accountType' }, h('option', { value: '' }, 'Celui défini par le rôle'), accountTypes.map((t) => h('option', { value: t.name }, t.name)));
+  const form = h('form', {},
+    roles.length === 0
+      ? h('p', { class: 'empty box' }, 'Aucun rôle disponible : créez d\'abord un rôle.')
+      : h('div', { class: 'form-grid' }, h('label', {}, 'Rôle', role), h('label', {}, 'Type de compte', accountType)),
+    h('p', { class: 'empty' }, 'Le rôle sera délivré sur le compte de ce type porté par l\'identité.'));
+  const { footer, fail, reset } = modalFooter('Ajouter', () => modal);
+  form.append(footer);
+  const modal = openModal('Ajouter un rôle à l\'activité', form);
   form.addEventListener('submit', (event) => {
     event.preventDefault();
+    reset();
+    if (roles.length === 0) return fail('Aucun rôle disponible.');
+    const item = { role: role.value, ...(accountType.value ? { accountType: accountType.value } : {}) };
+    if (current.some((l) => l.role === item.role && l.accountType === item.accountType)) return fail('Ce rôle est déjà délivré sur ce type de compte.');
+    add(item);
+    modal.close();
+  });
+}
+
+/** Modale de création ou de modification (si `existing`) d'une activité. */
+function activityModal(existing, roles, accountTypes) {
+  const lines = itemsEditor({
+    label: 'Rôles délivrés',
+    items: existing ? existing.lines || [] : [],
+    columns: [
+      { label: 'Rôle', cell: (l) => l.role, mono: true },
+      { label: 'Sur le type de compte', cell: (l) => h('span', { class: 'badge' }, l.accountType || 'selon le rôle') },
+    ],
+    addLabel: '+ Ajouter un rôle',
+    empty: 'Aucun rôle : une activité doit délivrer au moins un rôle.',
+    pick: (list, add) => linePicker(roles, accountTypes, list, add),
+  });
+  const { footer, fail, reset } = modalFooter(existing ? 'Enregistrer' : 'Créer l\'activité', () => modal);
+  const form = h('form', {},
+    h('div', { class: 'form-grid' },
+      h('label', {}, 'Nom', h('input', { name: 'name', value: existing ? existing.name : '', required: true, disabled: Boolean(existing), pattern: '[a-z0-9][a-z0-9._-]*', title: 'minuscules, chiffres, point, tiret et souligné' })),
+      h('label', {}, 'Description', h('input', { name: 'description', value: existing ? existing.description || '' : '' }))),
+    lines.element,
+    footer);
+  const modal = openModal(existing ? `Modifier l'activité ${existing.name}` : 'Nouvelle activité', form);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    reset();
+    if (lines.items().length === 0) return fail('Ajoutez au moins un rôle à l\'activité.');
     const data = new FormData(form);
-    run(async () => {
-      const body = {
-        name: existing ? existing.name : data.get('name').trim(),
-        description: data.get('description').trim() || null,
-        lines: parseLines(data.get('lines'), LINE_COLUMNS, 'attendu : rôle | type de compte'),
-      };
+    const body = {
+      name: existing ? existing.name : data.get('name').trim(),
+      description: data.get('description').trim() || null,
+      lines: lines.items(),
+    };
+    const done = await run(async () => {
       if (existing) await api('im', 'PUT', `/activities/${encodeURIComponent(existing.name)}`, body);
       else await api('im', 'POST', '/activities', body);
-    }, existing ? 'Activité modifiée : les droits de ses porteurs sont recalculés.' : 'Activité créée.');
+    }, existing ? 'Activité modifiée : les droits de ses porteurs sont recalculés.' : 'Activité créée.', fail);
+    if (done) modal.close();
   });
-  return form;
 }
 
 async function activitiesView() {
-  const activities = await api('im', 'GET', '/activities');
+  const [activities, roles, accountTypes] = await Promise.all([
+    api('im', 'GET', '/activities'),
+    api('im', 'GET', '/roles'),
+    api('im', 'GET', '/account-types'),
+  ]);
   const columns = [
     { label: 'Nom', cell: (a) => a.name, mono: true },
     { label: 'Description', cell: (a) => a.description || '' },
-    { label: 'Rôles délivrés', cell: (a) => h('div', { class: 'chips' }, (a.lines || []).map((l) => h('span', { class: 'chip' }, `${l.role} sur ${l.accountType}`))) },
+    { label: 'Rôles délivrés', cell: (a) => h('div', { class: 'chips' }, (a.lines || []).map((l) => h('span', { class: 'chip' }, `${l.role}${l.accountType ? ` sur ${l.accountType}` : ''}`))) },
     {
       label: '',
       cell: (a) => isAdmin() && h('div', { class: 'actions' },
-        h('button', { type: 'button', class: 'secondary', onclick: () => openPanel(activityForm(a)) }, 'Modifier'),
+        h('button', { type: 'button', class: 'secondary', onclick: () => activityModal(a, roles, accountTypes) }, 'Modifier'),
         h('button', {
           type: 'button',
           class: 'danger',
@@ -980,13 +1424,11 @@ async function activitiesView() {
         }, 'Supprimer')),
     },
   ];
-  const nodes = [
-    h('h2', {}, 'Activités'),
+  render(
+    pageHead('Activités', isAdmin() && h('button', { type: 'button', onclick: () => activityModal(undefined, roles, accountTypes) }, '+ Nouvelle activité')),
     h('p', { class: 'empty' }, 'Une activité regroupe les rôles à délivrer, chacun sur un type de compte. Assignée à un contrat, elle donne ces droits pendant la durée du contrat.'),
     table(columns, activities, 'Aucune activité.'),
-  ];
-  if (isAdmin()) nodes.push(collapsible('Nouvelle activité', activityForm()));
-  render(...nodes);
+  );
 }
 
 /** Un droit effectif est en attente avant sa date de début, échu après sa date de fin. */
@@ -1053,7 +1495,9 @@ function assignmentCreator(identity, contracts, activities, roles, userTypes) {
     h('option', { value: 'role' }, 'Un rôle (exception, motif obligatoire)'));
   const activity = h('select', { name: 'activity' }, activities.map((a) => h('option', { value: a.name }, a.name)));
   const role = h('select', { name: 'role' }, roles.map((r) => h('option', { value: r.name }, `${r.name} (${r.scope})`)));
-  const accountType = h('select', { name: 'accountType' }, userTypes.map((t) => h('option', { value: t.name }, t.name)));
+  const accountType = h('select', { name: 'accountType' },
+    h('option', { value: '' }, 'Celui défini par le rôle'),
+    userTypes.map((t) => h('option', { value: t.name }, t.name)));
   const reason = h('input', { name: 'reason', maxlength: '500' });
   const activityRow = h('label', {}, 'Activité', activity);
   const roleRows = h('div', { class: 'form-grid' },
@@ -1078,7 +1522,7 @@ function assignmentCreator(identity, contracts, activities, roles, userTypes) {
     event.preventDefault();
     run(async () => {
       const body = { contractId: Number(contract.value), ...dates.read() };
-      if (mode.value === 'role') Object.assign(body, { role: role.value, accountType: accountType.value, reason: reason.value.trim() });
+      if (mode.value === 'role') Object.assign(body, { role: role.value, reason: reason.value.trim(), ...(accountType.value ? { accountType: accountType.value } : {}) });
       else Object.assign(body, { activity: activity.value });
       await api('im', 'POST', `/identities/${encodeURIComponent(identity.employeeId)}/assignments`, body);
     }, 'Assignation créée : les droits sont planifiés.');
@@ -1088,14 +1532,350 @@ function assignmentCreator(identity, contracts, activities, roles, userTypes) {
 
 // --- Navigation ------------------------------------------------------------------------------
 
+/** Thématiques du menu et de l'accueil. `primary` : domaine principal ; `soon` : pas encore disponible. */
+const GROUPS = [
+  { id: 'people', label: 'Collaborateurs', description: 'Identités, contrats et comptes des personnes.', primary: true },
+  { id: 'products', label: 'Produits', description: 'Applications, leurs responsables et leurs comptes applicatifs.', primary: true },
+  { id: 'organization', label: 'Organisation', description: 'Équipes, responsables et membres.', primary: true },
+  { id: 'access', label: 'Habilitations', description: 'Rôles et activités qui délivrent les droits.' },
+  { id: 'settings', label: 'Configuration', description: 'Annuaires cibles, types de comptes et de contrats.' },
+  { id: 'help', label: 'Aide', description: 'Un guide par profil, tiré de la documentation, et le vocabulaire.', help: true },
+];
+
+/** Guide d'un profil : parcours pas à pas, avec des liens vers les espaces auxquels l'utilisateur a accès. */
+function guidePanel(guide, mine) {
+  const views = visibleViews();
+  const step = (item) => {
+    const { text, view } = typeof item === 'string' ? { text: item } : item;
+    const target = view && views.find((v) => v.id === view);
+    return h('li', {}, text,
+      target ? [' ', h('a', { class: 'step-link', href: `#${target.id}`, onclick: (event) => { event.preventDefault(); navigate(target.id); } }, `Ouvrir ${target.label}`)] : null);
+  };
+  return [
+    h('p', { class: 'lead' }, guide.summary),
+    guide.planned ? h('p', { class: 'notice', role: 'note' }, h('strong', {}, 'À venir. '), "Ce profil est conçu mais pas encore disponible dans la console : ce guide décrit le fonctionnement prévu (document 15, § 5.3 et 5.4).") : null,
+    mine ? null : h('p', { class: 'empty' }, 'Ce guide décrit un autre profil que le vôtre : certains espaces cités ne vous sont pas accessibles.'),
+    h('section', { class: 'card' }, h('h3', {}, 'Ce que vous pouvez faire'), h('ul', { class: 'guide-list' }, guide.can.map((item) => h('li', {}, item)))),
+    guide.journeys.map((journey) => h('section', { class: 'card' }, h('h3', {}, journey.title), h('ol', { class: 'guide-steps' }, journey.steps.map(step)))),
+    h('section', { class: 'card' }, h('h3', {}, 'Bon à savoir'), h('ul', { class: 'guide-list' }, guide.good.map((item) => h('li', {}, item)))),
+  ];
+}
+
+function guideView() {
+  const mineIds = GUIDES.filter((g) => session.roles.includes(g.role)).map((g) => g.id);
+  let selected = mineIds[0] || GUIDES[0].id;
+  const tabs = h('div', { role: 'tablist', class: 'guide-tabs', 'aria-label': 'Guides par profil' });
+  const panel = h('div', { role: 'tabpanel', class: 'guide-panel', id: 'guide-panel', tabindex: '0' });
+
+  const draw = () => {
+    const guide = GUIDES.find((g) => g.id === selected);
+    for (const tab of tabs.children) {
+      const active = tab.dataset.guide === selected;
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+    }
+    panel.setAttribute('aria-labelledby', `guide-tab-${selected}`);
+    panel.replaceChildren(...guidePanel(guide, mineIds.includes(selected)).flat(Infinity).filter(Boolean));
+  };
+  const choose = (id, focus) => {
+    selected = id;
+    draw();
+    if (focus) tabs.querySelector(`[data-guide="${id}"]`).focus();
+  };
+
+  tabs.append(...GUIDES.map((guide, index) => h('button', {
+    type: 'button',
+    role: 'tab',
+    class: 'secondary',
+    id: `guide-tab-${guide.id}`,
+    'data-guide': guide.id,
+    'aria-controls': 'guide-panel',
+    onclick: () => choose(guide.id, false),
+    onkeydown: (event) => {
+      const last = GUIDES.length - 1;
+      const moves = { ArrowRight: (index + 1) % GUIDES.length, ArrowLeft: (index + last) % GUIDES.length, Home: 0, End: last };
+      if (!(event.key in moves)) return;
+      event.preventDefault();
+      choose(GUIDES[moves[event.key]].id, true);
+    },
+  }, guide.label, mineIds.includes(guide.id) ? h('span', { class: 'badge ok' }, 'Votre profil') : null, guide.planned ? h('span', { class: 'badge warn' }, 'À venir') : null)));
+
+  const glossary = h('details', { class: 'fold card' },
+    h('summary', {}, 'Vocabulaire'),
+    h('dl', { class: 'glossary' }, GLOSSARY.map(([term, meaning]) => [h('dt', {}, term), h('dd', {}, meaning)])));
+
+  render(h('h2', {}, 'Guides'), tabs, panel, glossary);
+  draw();
+}
+
+// --- Vue : annuaires cibles ------------------------------------------------------------------
+
+const DIRECTORY_TYPES = { AD: 'Active Directory', LDAP: 'LDAP', SCIM: 'SCIM', OTHER: 'Autre' };
+
+/** Libellé d'un annuaire pour une liste de choix. */
+function directoryLabel(directory) {
+  const name = directory.label ? `${directory.label} (${directory.id})` : directory.id;
+  return directory.primary ? `${name} \u2014 par d\u00e9faut` : name;
+}
+
+async function directoriesView() {
+  const [im, pm] = await Promise.all([api('im', 'GET', '/directories'), api('pm', 'GET', '/directories')]);
+  const columns = [
+    { label: 'Identifiant', cell: (d) => d.id, mono: true },
+    { label: 'Libell\u00e9', cell: (d) => d.label || '\u2014' },
+    { label: 'Type', cell: (d) => h('span', { class: 'badge' }, DIRECTORY_TYPES[d.type] || d.type) },
+    { label: 'Par d\u00e9faut', cell: (d) => (d.primary ? h('span', { class: 'badge ok' }, 'oui') : '') },
+  ];
+  render(
+    h('h2', {}, 'Annuaires'),
+    h('p', { class: 'empty' }, 'Les annuaires cibles re\u00e7oivent les ordres de provisioning. Ils sont d\u00e9finis par la configuration du d\u00e9ploiement ; un type de compte (ou un profil) en d\u00e9signe un, sinon l\'annuaire par d\u00e9faut est utilis\u00e9.'),
+    h('h3', {}, 'Comptes utilisateurs (identity-manager)'),
+    table(columns, im, 'Aucun annuaire configur\u00e9.'),
+    h('h3', {}, 'Comptes et profils applicatifs (product-manager)'),
+    table(columns, pm, 'Aucun annuaire configur\u00e9.'));
+}
+
+// --- Vue : équipes ---------------------------------------------------------------------------
+
+const personName = (identity) => [identity.firstName, identity.lastName].filter(Boolean).join(' ');
+
+/** Lien vers la fiche d'une équipe. */
+function teamLink(name) {
+  return h('button', { type: 'button', class: 'link', onclick: () => openTeam(name) }, name);
+}
+
+function goToTeam(name) {
+  currentView = async () => {
+    try {
+      await teamDetail(name);
+    } catch (error) {
+      if (session) {
+        render();
+        show(error.message);
+      }
+    }
+  };
+  setActiveNav('teams');
+}
+
+function openTeam(name) {
+  goToTeam(name);
+  clearMessage();
+  render(loading());
+  return currentView();
+}
+
+async function teamsView() {
+  const teams = (await api('im', 'GET', '/teams')).sort((a, b) => a.name.localeCompare(b.name));
+  const nodes = [
+    h('h2', {}, '\u00c9quipes'),
+    h('p', { class: 'empty' }, 'Une \u00e9quipe regroupe des collaborateurs ; ses responsables sont d\u00e9sign\u00e9s parmi les identit\u00e9s. Une \u00e9quipe peut d\u00e9pendre d\'une autre.'),
+    table(
+      [
+        { label: '\u00c9quipe', cell: (t) => teamLink(t.name), mono: true },
+        { label: 'Description', cell: (t) => t.description || '' },
+        { label: 'Rattach\u00e9e \u00e0', cell: (t) => (t.parent ? teamLink(t.parent) : '\u2014') },
+        { label: 'Responsables', cell: (t) => String((t.managers || []).length) },
+        { label: 'Membres', cell: (t) => String((t.members || []).length) },
+        {
+          label: '',
+          cell: (t) => h('div', { class: 'actions' },
+            h('button', { type: 'button', class: 'secondary', onclick: () => openTeam(t.name) }, 'D\u00e9tail'),
+            isAdmin() && h('button', {
+              type: 'button',
+              class: 'danger',
+              onclick: confirmThen(`Supprimer l'\u00e9quipe ${t.name} ?`, () =>
+                run(() => api('im', 'DELETE', `/teams/${encodeURIComponent(t.name)}`), '\u00c9quipe supprim\u00e9e.')),
+            }, 'Supprimer')),
+        },
+      ],
+      teams,
+      'Aucune \u00e9quipe.'),
+  ];
+  if (isAdmin()) {
+    const parent = h('select', { name: 'parent' }, h('option', { value: '' }, 'Aucune'), teams.map((t) => h('option', { value: t.name }, t.name)));
+    const form = h('form', {},
+      h('div', { class: 'form-grid' },
+        h('label', {}, 'Nom (minuscules, chiffres, . _ -)', h('input', { name: 'name', required: true, pattern: '[a-z0-9][a-z0-9._-]{0,99}' })),
+        h('label', {}, 'Description', h('input', { name: 'description', maxlength: '500' })),
+        h('label', {}, 'Rattach\u00e9e \u00e0', parent)),
+      h('button', { type: 'submit' }, 'Cr\u00e9er'));
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const data = new FormData(form);
+      run(async () => {
+        const created = await api('im', 'POST', '/teams', {
+          name: data.get('name').trim(),
+          description: data.get('description').trim(),
+          parent: data.get('parent') || null,
+        });
+        goToTeam(created.name);
+        show(`\u00c9quipe cr\u00e9\u00e9e : ${created.name}. Ajoutez-lui des responsables et des membres.`, 'ok');
+      });
+    });
+    nodes.push(collapsible('Nouvelle \u00e9quipe', form));
+  }
+  render(...nodes);
+}
+
+/** Fiche d'une équipe : informations, sous-équipes, responsables et membres. */
+async function teamDetail(name) {
+  const base = `/teams/${encodeURIComponent(name)}`;
+  const [team, teams, identities] = await Promise.all([
+    api('im', 'GET', base),
+    api('im', 'GET', '/teams'),
+    api('im', 'GET', '/identities'),
+  ]);
+  const byId = new Map(identities.map((i) => [i.employeeId, i]));
+
+  const peopleCard = (title, kind, ids) => {
+    const card = h('div', { class: 'card' },
+      h('h3', {}, `${title} (${ids.length})`),
+      table(
+        [
+          { label: 'Matricule', cell: (id) => identityLink(id), mono: true },
+          { label: 'Nom', cell: (id) => (byId.has(id) ? personName(byId.get(id)) : '') },
+          {
+            label: '',
+            cell: (id) => isAdmin() && h('button', {
+              type: 'button',
+              class: 'danger',
+              onclick: () => run(() => api('im', 'DELETE', `${base}/${kind}/${encodeURIComponent(id)}`), 'Retir\u00e9.'),
+            }, 'Retirer'),
+          },
+        ],
+        ids,
+        'Aucun.'));
+    if (isAdmin()) {
+      const candidates = identities.filter((i) => !ids.includes(i.employeeId));
+      const select = h('select', { name: 'who', 'aria-label': `Ajouter parmi : ${title}` },
+        candidates.map((i) => h('option', { value: i.employeeId }, `${i.employeeId} \u2014 ${personName(i)}`)));
+      card.append(h('div', { class: 'toolbar' }, select,
+        h('button', {
+          type: 'button',
+          disabled: candidates.length === 0,
+          onclick: () => run(() => api('im', 'PUT', `${base}/${kind}/${encodeURIComponent(select.value)}`), 'Ajout\u00e9.'),
+        }, 'Ajouter')));
+    }
+    return card;
+  };
+
+  const children = teams.filter((t) => t.parent === team.name);
+  const nodes = [
+    h('div', { class: 'actions' }, h('button', { type: 'button', class: 'secondary', onclick: () => navigate('teams') }, '\u2190 \u00c9quipes')),
+    h('h2', {}, `\u00c9quipe ${team.name}`),
+    h('p', { class: 'empty' }, [team.description, team.parent ? `rattach\u00e9e \u00e0 ${team.parent}` : null].filter(Boolean).join(' \u00b7 ') || 'Sans description.'),
+  ];
+  if (children.length > 0) {
+    nodes.push(h('div', { class: 'card' }, h('h3', {}, `Sous-\u00e9quipes (${children.length})`),
+      h('div', { class: 'chips' }, children.map((c) => h('span', { class: 'chip' }, teamLink(c.name))))));
+  }
+  nodes.push(peopleCard('Responsables', 'managers', team.managers || []), peopleCard('Membres', 'members', team.members || []));
+  if (isAdmin()) {
+    const parent = h('select', { name: 'parent' }, h('option', { value: '' }, 'Aucune'),
+      teams.filter((t) => t.name !== team.name).map((t) => h('option', { value: t.name, selected: t.name === team.parent }, t.name)));
+    const form = h('form', {},
+      h('div', { class: 'form-grid' },
+        h('label', {}, 'Description', h('input', { name: 'description', value: team.description || '', maxlength: '500' })),
+        h('label', {}, 'Rattach\u00e9e \u00e0', parent)),
+      h('button', { type: 'submit' }, 'Enregistrer'));
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const data = new FormData(form);
+      run(() => api('im', 'PUT', base, {
+        name: team.name,
+        description: data.get('description').trim(),
+        parent: data.get('parent') || null,
+      }), '\u00c9quipe mise \u00e0 jour.');
+    });
+    nodes.push(collapsible('Modifier l\'\u00e9quipe', form, true));
+  }
+  render(...nodes);
+}
+
+
+/** Page d'accueil : un accès par thématique, avec les volumétries, limité à ce que l'utilisateur peut consulter. */
+function homeView() {
+  const views = visibleViews();
+  const counters = [];
+
+  /** Lien vers une vue, avec un compteur rempli de façon asynchrone (« — » si la lecture échoue). */
+  const entry = (view) => {
+    const counter = h('span', { class: 'count', 'aria-live': 'polite' }, view.count ? '…' : '');
+    if (view.count) counters.push({ counter, load: view.count, unit: view.unit });
+    const items = [h('a', { href: `#${view.id}`, onclick: (event) => { event.preventDefault(); navigate(view.id); } },
+      h('span', { class: 'entry-label' }, view.label), counter)];
+    if (view.pending) {
+      const pending = h('a', { class: 'pending', href: `#${view.id}`, hidden: true, onclick: (event) => {
+        event.preventDefault();
+        view.pending.open();
+        navigate(view.id);
+      } });
+      counters.push({ pending, load: view.pending.count, text: view.pending.label });
+      items.push(pending);
+    }
+    return h('li', {}, items);
+  };
+
+  const tile = (group) => {
+    const entries = views.filter((v) => v.group === group.id);
+    if (entries.length === 0) return null;
+    const titleId = `tile-${group.id}`;
+    return h('section', { class: `tile${group.primary ? ' primary' : ''}${group.soon ? ' soon' : ''}`, 'aria-labelledby': titleId },
+      h('h3', { id: titleId }, group.label, group.soon ? h('span', { class: 'badge warn' }, 'Bientôt') : null),
+      h('p', {}, group.description),
+      h('ul', {}, entries.map(entry)));
+  };
+  const section = (title, groups) => {
+    const tiles = groups.map(tile).filter(Boolean);
+    return tiles.length === 0 ? null : [h('h3', { class: 'section-title' }, title), h('div', { class: 'tiles' }, tiles)];
+  };
+  const domains = section('Domaines', GROUPS.filter((g) => g.primary));
+  const admin = section('Administration', GROUPS.filter((g) => !g.primary && !g.help));
+  const help = section('Aide', GROUPS.filter((g) => g.help));
+  render(
+    h('h2', {}, 'Accueil'),
+    h('p', { class: 'lead' }, `Bonjour ${session.user}. Choisissez un domaine pour commencer.`),
+    domains || admin
+      ? [domains, admin, help]
+      : h('p', { class: 'empty box' }, 'Aucun accès : votre compte n\'a pas de rôle sur les produits.'));
+
+  for (const { counter, pending, load, text } of counters) {
+    load().then((total) => {
+      if (counter) counter.textContent = String(total);
+      else if (total > 0) {
+        pending.textContent = `${total} ${text}`;
+        pending.hidden = false;
+      }
+    }, () => {
+      if (counter) counter.textContent = '—';
+    });
+  }
+}
+
+const countOf = (service, path) => async () => (await api(service, 'GET', path)).length;
+const sumOf = (...counts) => async () => (await Promise.all(counts.map((count) => count()))).reduce((a, b) => a + b, 0);
+
+/** Comptes non corrélés : le lien d'accueil pré-régle le filtre de la vue des comptes. */
+const uncorrelated = (service) => ({
+  label: 'compte(s) non corrélé(s)',
+  count: countOf(service, '/accounts?uncorrelated=true'),
+  open: () => { accountsView.filters[service].uncorrelated = true; },
+});
+
 const VIEWS = [
-  { id: 'products', label: 'Produits', render: productsView, visible: () => canReadAll() || ownedProducts().length > 0 },
-  { id: 'service-accounts', label: 'Comptes applicatifs', render: accountsView(serviceAccounts), visible: () => canReadAll() || ownedProducts().length > 0 },
-  { id: 'identities', label: 'Identités', render: identitiesView, visible: canReadAll },
-  { id: 'user-accounts', label: 'Comptes utilisateurs', render: accountsView(userAccounts), visible: canReadAll },
-  { id: 'roles', label: 'Rôles', render: rolesView, visible: canReadAll },
-  { id: 'activities', label: 'Activités', render: activitiesView, visible: canReadAll },
-  { id: 'types', label: 'Types', render: typesView, visible: canReadAll },
+  { id: 'home', label: 'Accueil', render: homeView, visible: () => true },
+  { id: 'identities', group: 'people', label: 'Identités', render: identitiesView, visible: canReadAll, count: countOf('im', '/identities') },
+  { id: 'user-accounts', group: 'people', label: 'Comptes utilisateurs', render: accountsView(userAccounts), visible: canReadAll, count: countOf('im', '/accounts'), pending: uncorrelated('im') },
+  { id: 'products', group: 'products', label: 'Catalogue', render: productsView, visible: () => canReadAll() || ownedProducts().length > 0, count: countOf('pm', '/products') },
+  { id: 'service-accounts', group: 'products', label: 'Comptes applicatifs', render: accountsView(serviceAccounts), visible: () => canReadAll() || ownedProducts().length > 0, count: countOf('pm', '/accounts'), pending: uncorrelated('pm') },
+  { id: 'quotas', group: 'products', label: 'Quotas', render: quotasView, visible: () => canReadAll() || ownedProducts().length > 0, count: countOf('pm', '/quota-requests?status=PENDING'), pending: { label: 'information(s) de quota', count: countOf('pm', '/quota-notifications?unread=true'), open: () => {} } },
+  { id: 'teams', group: 'organization', label: 'Équipes', render: teamsView, visible: canReadAll, count: countOf('im', '/teams') },
+  { id: 'roles', group: 'access', label: 'Rôles', render: rolesView, visible: canReadAll, count: countOf('im', '/roles') },
+  { id: 'activities', group: 'access', label: 'Activités', render: activitiesView, visible: canReadAll, count: countOf('im', '/activities') },
+  { id: 'directories', group: 'settings', label: 'Annuaires', render: directoriesView, visible: canReadAll, count: countOf('im', '/directories') },
+  { id: 'types', group: 'settings', label: 'Types', render: typesView, visible: canReadAll, count: sumOf(countOf('pm', '/account-types'), countOf('im', '/account-types'), countOf('im', '/contract-types')) },
+  { id: 'guide', group: 'help', label: 'Guides', render: guideView, visible: () => true },
 ];
 
 /** Vues accessibles : un responsable de produits n'a pas accès à identity-manager. */
@@ -1107,7 +1887,7 @@ function loading() {
 
 /** Met en évidence l'entrée de menu `id` et l'inscrit dans l'adresse. */
 function setActiveNav(id) {
-  for (const button of nav.children) {
+  for (const button of nav.querySelectorAll('button')) {
     if (button.dataset.view === id) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   }
@@ -1142,7 +1922,17 @@ function showApp() {
   document.getElementById('whoami').textContent = session.user;
   document.getElementById('roles').textContent = accessLabel();
   document.getElementById('avatar').textContent = String(session.user).charAt(0);
-  nav.replaceChildren(...visibleViews().map((v) => h('button', { type: 'button', 'data-view': v.id, onclick: () => navigate(v.id) }, v.label)));
+  const views = visibleViews();
+  const navButton = (v) => h('button', { type: 'button', 'data-view': v.id, onclick: () => navigate(v.id) }, v.label);
+  nav.replaceChildren(
+    ...views.filter((v) => !v.group).map(navButton),
+    ...GROUPS.map((group) => {
+      const entries = views.filter((v) => v.group === group.id);
+      if (entries.length === 0) return null;
+      return h('div', { class: 'nav-group', role: 'group', 'aria-labelledby': `nav-${group.id}` },
+        h('p', { class: 'nav-title', id: `nav-${group.id}` }, group.label),
+        entries.map(navButton));
+    }));
   navigate(window.location.hash.slice(1));
 }
 
@@ -1150,11 +1940,12 @@ function showLogin() {
   topbar.hidden = true;
   const form = h('form', { id: 'login', class: 'card', autocomplete: 'on' },
     h('div', { class: 'login-brand' },
-      h('span', { class: 'logo', 'aria-hidden': 'true' }, 'A'),
-      h('div', {}, h('h2', {}, 'ARC Console'), h('p', {}, 'Connectez-vous pour continuer'))),
+      h('img', { class: 'logo', src: '/logo.svg', alt: '', width: 36, height: 36, 'aria-hidden': 'true' }),
+      h('div', {}, h('h2', {}, 'ARCKIT'), h('p', {}, 'Connectez-vous pour continuer'))),
     h('label', {}, 'Identifiant', h('input', { name: 'username', type: 'text', autocomplete: 'username', required: true })),
     h('label', {}, 'Mot de passe', h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true })),
-    h('button', { type: 'submit' }, 'Se connecter'));
+    h('button', { type: 'submit' }, 'Se connecter'),
+    h('button', { type: 'button', class: 'secondary theme-toggle', 'data-theme-toggle': '', 'aria-pressed': String(document.documentElement.dataset.theme === 'cyber') }, 'Mode cyber'));
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     clearMessage();
