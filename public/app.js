@@ -416,18 +416,16 @@ async function productsView() {
         { label: 'Profils', cell: (p) => (p.profiles || []).map((x) => x.name).join(', ') || '—' },
         {
           label: '',
-          cell: (p) =>
-            canWriteProduct(p.name)
-              ? h('div', { class: 'actions' },
-                  h('button', { type: 'button', class: 'secondary', onclick: () => profilesPanel(p) }, 'Profils'),
-                  h('button', { type: 'button', class: 'secondary', onclick: () => profileForm(p) }, 'Ajouter un profil'),
-                  canWrite() && h('button', {
-                    type: 'button',
-                    class: 'danger',
-                    onclick: confirmThen(`Supprimer le produit ${p.name} ?`, () =>
-                      run(() => api('pm', 'DELETE', `/products/${encodeURIComponent(p.name)}`), 'Produit supprimé.')),
-                  }, 'Supprimer'))
-              : '',
+          cell: (p) => h('div', { class: 'actions' },
+            h('button', { type: 'button', class: 'secondary', onclick: () => quotasPanel(p) }, 'Quotas'),
+            canWriteProduct(p.name) && h('button', { type: 'button', class: 'secondary', onclick: () => profilesPanel(p) }, 'Profils'),
+            canWriteProduct(p.name) && h('button', { type: 'button', class: 'secondary', onclick: () => profileForm(p) }, 'Ajouter un profil'),
+            canWriteProduct(p.name) && canWrite() && h('button', {
+              type: 'button',
+              class: 'danger',
+              onclick: confirmThen(`Supprimer le produit ${p.name} ?`, () =>
+                run(() => api('pm', 'DELETE', `/products/${encodeURIComponent(p.name)}`), 'Produit supprimé.')),
+            }, 'Supprimer')),
         },
       ],
       products,
@@ -642,20 +640,77 @@ function decisionModal(request, approve) {
   });
 }
 
+/**
+ * Quotas d'un produit, ouverts depuis le catalogue : usage, suppression et ajout d'une règle (administrateur),
+ * demande d'augmentation (responsable du produit).
+ */
+async function quotasPanel(product) {
+  const base = `/products/${encodeURIComponent(product.name)}`;
+  let usage;
+  let requests;
+  let types = [];
+  let directories = [];
+  try {
+    [usage, requests] = await Promise.all([
+      api('pm', 'GET', `${base}/quotas`),
+      api('pm', 'GET', `${base}/quota-requests`),
+    ]);
+    if (isQuotaAdmin()) {
+      [types, directories] = await Promise.all([api('pm', 'GET', '/account-types'), api('pm', 'GET', '/directories')]);
+    }
+  } catch (error) {
+    if (session) show(error.message);
+    return;
+  }
+  // L'action rafraîchit la vue puis rouvre le panneau, pour enchaîner plusieurs réglages.
+  const change = (action, success) => run(action, success).then((done) => { if (done) quotasPanel(product); });
+  const pending = (quota) => requests.some((r) => r.status === 'PENDING'
+    && r.kind === quota.kind && (r.accountType || null) === (quota.accountType || null) && (r.directory || null) === (quota.directory || null));
+  const panel = h('div', { class: 'card' },
+    h('h3', {}, `Quotas de ${product.name}`),
+    h('p', { class: 'empty' }, 'Quand un quota est atteint, plus aucun compte ni groupe ne peut être créé. Le critère le plus précis l\'emporte ; sans règle applicable, aucune limite.'),
+    table(
+      [
+        { label: 'Quota', cell: (q) => quotaScope(q) },
+        { label: 'Utilisé', cell: (q) => h('span', { class: `badge${q.reached ? ' warn' : ' ok'}` }, `${q.used} / ${q.max}`) },
+        {
+          label: '',
+          cell: (q) => h('div', { class: 'actions' },
+            canWriteProduct(product.name) && q.reached && !pending(q)
+              && h('button', { type: 'button', class: 'secondary', onclick: () => increaseModal(product.name, q) }, 'Demander une augmentation'),
+            canWriteProduct(product.name) && q.reached && pending(q)
+              && h('span', { class: 'badge warn' }, 'demande en attente'),
+            isQuotaAdmin() && h('button', {
+              type: 'button',
+              class: 'danger',
+              onclick: confirmThen(`Supprimer ce quota (${quotaScope(q)}) ? Sans règle, la création n'est plus limitée.`, () =>
+                change(() => api('pm', 'DELETE', `${base}/quotas?${quotaQuery(q)}`), 'Quota supprimé.')),
+            }, 'Supprimer')),
+        },
+      ],
+      usage,
+      'Aucun quota : la création n\'est pas limitée.',
+    ));
+  if (isQuotaAdmin()) {
+    panel.append(collapsible('Fixer un quota', quotaRuleForm(types, directories, 'Enregistrer', (rule) =>
+      change(() => api('pm', 'PUT', `${base}/quotas`, rule), 'Quota enregistré.')), false));
+  }
+  panel.append(h('div', { class: 'actions' }, h('button', { type: 'button', class: 'secondary', onclick: () => panel.remove() }, 'Fermer')));
+  openPanel(panel);
+}
+
 async function quotasView() {
-  const [products, requests, notifications, defaults, types, directories] = await Promise.all([
-    api('pm', 'GET', '/products'),
+  const [requests, notifications, defaults, types, directories] = await Promise.all([
     api('pm', 'GET', '/quota-requests'),
     api('pm', 'GET', '/quota-notifications?unread=true'),
     api('pm', 'GET', '/quota-defaults'),
     api('pm', 'GET', '/account-types'),
     api('pm', 'GET', '/directories'),
   ]);
-  const usages = await Promise.all(products.map((p) => api('pm', 'GET', `/products/${encodeURIComponent(p.name)}/quotas`)));
 
   const nodes = [
     h('h2', {}, 'Quotas'),
-    h('p', { class: 'lead' }, 'Le quota est porté par le produit. Quand il est atteint, plus aucun compte ni groupe ne peut être créé : seul l\'administrateur relève la limite, éventuellement après une demande du responsable.'),
+    h('p', { class: 'lead' }, 'Le quota est porté par le produit : pour consulter ou fixer ceux d\'un produit, ouvrez le Catalogue et choisissez « Quotas ». Quand un quota est atteint, plus aucun compte ni groupe ne peut être créé ; seul l\'administrateur relève la limite, éventuellement après une demande du responsable.'),
   ];
 
   nodes.push(
@@ -698,42 +753,6 @@ async function quotasView() {
       requests,
       'Aucune demande d\'augmentation.',
     ));
-
-  const pendingFor = (product, quota) => requests.some((r) => r.status === 'PENDING' && r.product === product
-    && r.kind === quota.kind && (r.accountType || null) === (quota.accountType || null) && (r.directory || null) === (quota.directory || null));
-
-  products.forEach((product, index) => {
-    const usage = usages[index];
-    const card = h('section', { class: 'card' },
-      h('h3', {}, product.name),
-      table(
-        [
-          { label: 'Quota', cell: (q) => quotaScope(q) },
-          { label: 'Utilisé', cell: (q) => h('span', { class: `badge${q.reached ? ' warn' : ' ok'}` }, `${q.used} / ${q.max}`) },
-          {
-            label: '',
-            cell: (q) => h('div', { class: 'actions' },
-              canWriteProduct(product.name) && q.reached && !pendingFor(product.name, q)
-                && h('button', { type: 'button', class: 'secondary', onclick: () => increaseModal(product.name, q) }, 'Demander une augmentation'),
-              canWriteProduct(product.name) && q.reached && pendingFor(product.name, q)
-                && h('span', { class: 'badge warn' }, 'demande en attente'),
-              isQuotaAdmin() && h('button', {
-                type: 'button',
-                class: 'danger',
-                onclick: confirmThen(`Supprimer ce quota (${quotaScope(q)}) ? Sans règle, la création n'est plus limitée.`, () =>
-                  run(() => api('pm', 'DELETE', `/products/${encodeURIComponent(product.name)}/quotas?${quotaQuery(q)}`), 'Quota supprimé.')),
-              }, 'Supprimer')),
-          },
-        ],
-        usage,
-        'Aucun quota : la création n\'est pas limitée.',
-      ));
-    if (isQuotaAdmin()) {
-      card.append(collapsible('Fixer un quota', quotaRuleForm(types, directories, 'Enregistrer', (rule) =>
-        run(() => api('pm', 'PUT', `/products/${encodeURIComponent(product.name)}/quotas`, rule), 'Quota enregistré.')), false));
-    }
-    nodes.push(card);
-  });
 
   const defaultsCard = h('section', { class: 'card' },
     h('h3', {}, 'Valeurs par défaut des nouveaux produits'),

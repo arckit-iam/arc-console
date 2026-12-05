@@ -66,7 +66,7 @@ const GUIDES = [
         title: 'Fixer les quotas',
         steps: [
           { text: "Ouvrez Quotas : sous « Valeurs par défaut », définissez les limites copiées dans chaque nouveau produit (comptes par type et annuaire, groupes par annuaire). Les produits existants ne changent pas.", view: 'quotas' },
-          "Pour un produit, « Fixer un quota » pose ou remplace une limite. Un critère laissé sur « Tous » élargit la règle ; la règle la plus fine l'emporte, même si elle est plus stricte, et le type de compte prime sur l'annuaire. Sans règle, aucune limite.",
+          "Pour un produit, ouvrez le Catalogue et cliquez sur « Quotas » sur sa ligne, puis « Fixer un quota » : cela pose ou remplace une limite. Un critère laissé sur « Tous » élargit la règle ; la règle la plus fine l'emporte, même si elle est plus stricte, et le type de compte prime sur l'annuaire. Sans règle, aucune limite.",
           "Quand un quota est atteint, plus personne ne peut créer de compte ni de groupe, vous compris. Validez ou refusez les demandes d'augmentation des responsables, ou relevez la limite directement.",
         ],
       },
@@ -147,8 +147,8 @@ const GUIDES = [
       {
         title: 'Suivre et augmenter un quota',
         steps: [
-          { text: "Ouvrez Quotas : chaque produit affiche ce qui est utilisé sur la limite fixée. Les informations non lues vous signalent un quota atteint ou une création refusée.", view: 'quotas' },
-          "Quand un quota est atteint, la création de comptes ou de groupes est bloquée. Cliquez sur « Demander une augmentation », indiquez la limite souhaitée et le motif.",
+          { text: "Ouvrez le Catalogue et cliquez sur « Quotas » sur la ligne d'un produit : il affiche ce qui est utilisé sur la limite fixée. La page Quotas liste les informations non lues (quota atteint, création refusée) et vos demandes.", view: 'products' },
+          "Quand un quota est atteint, la création de comptes ou de groupes est bloquée. Dans les quotas du produit, cliquez sur « Demander une augmentation », indiquez la limite souhaitée et le motif.",
           "L'administrateur valide (éventuellement avec une autre limite) ou refuse ; vous en êtes informé. Les produits créés reçoivent les quotas par défaut.",
         ],
       },
