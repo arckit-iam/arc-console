@@ -30,6 +30,12 @@ const GUIDES = [
         ],
       },
       {
+        title: 'Traiter les écarts avec l\'annuaire',
+        steps: [
+          { text: "Passez en revue les écarts : groupes et appartenances modifiés directement dans l'annuaire. Corrigez dans l'annuaire ou dans ARC pour les résorber.", view: 'drifts' },
+        ],
+      },
+      {
         title: 'Accueillir un collaborateur',
         steps: [
           { text: "Créez l'identité. Le matricule (I suivi de six chiffres) est généré, il ne se saisit pas.", view: 'identities' },

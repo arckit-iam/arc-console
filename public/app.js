@@ -1563,7 +1563,7 @@ const GROUPS = [
   { id: 'people', label: 'Collaborateurs', description: 'Identités, contrats et comptes des personnes.', primary: true },
   { id: 'products', label: 'Produits', description: 'Applications, leurs responsables et leurs comptes applicatifs.', primary: true },
   { id: 'organization', label: 'Organisation', description: 'Équipes, responsables et membres.', primary: true },
-  { id: 'access', label: 'Habilitations', description: 'Rôles et activités qui délivrent les droits.' },
+  { id: 'access', label: 'Habilitations', description: 'Rôles et activités qui délivrent les droits, et écarts constatés dans les annuaires.' },
   { id: 'settings', label: 'Configuration', description: 'Annuaires cibles, types de comptes et de contrats.' },
   { id: 'help', label: 'Aide', description: 'Un guide par profil, tiré de la documentation, et le vocabulaire.', help: true },
 ];
@@ -1879,6 +1879,32 @@ function homeView() {
   }
 }
 
+/** Écarts entre l'annuaire et ARC : modifications faites hors de la plateforme (groupes, appartenances). */
+const DRIFT_KINDS = {
+  UNMANAGED_ENTITLEMENT: 'Groupe créé hors ARC',
+  DELETED_ENTITLEMENT: 'Groupe supprimé hors ARC',
+  UNJUSTIFIED_MEMBERSHIP: 'Appartenance non justifiée',
+  REMOVED_MEMBERSHIP: 'Appartenance retirée hors ARC',
+};
+
+async function driftsView() {
+  const drifts = await api('im', 'GET', '/drifts');
+  const columns = [
+    { label: 'Écart', cell: (d) => h('span', { class: 'badge warn' }, tr(DRIFT_KINDS[d.kind] || d.kind)) },
+    { label: 'Système', cell: (d) => d.system || '\u2014', mono: true },
+    { label: 'Groupe', cell: (d) => d.entitlement, mono: true },
+    { label: 'Membre', cell: (d) => d.account || d.member || '\u2014', mono: true },
+    { label: 'Identité', cell: (d) => (d.employeeId ? identityLink(d.employeeId) : '\u2014') },
+    { label: 'Rôles', cell: (d) => (d.roles && d.roles.length ? h('div', { class: 'chips' }, d.roles.map((r) => h('span', { class: 'chip' }, r))) : '\u2014') },
+    { label: 'Origine', cell: (d) => (d.origin ? h('span', { class: 'badge' }, d.origin) : tr('inconnue')) },
+    { label: 'Détecté', cell: (d) => String(d.detectedAt || '').slice(0, 16).replace('T', ' ') },
+  ];
+  render(
+    h('h2', {}, 'Écarts'),
+    h('p', { class: 'lead' }, 'Modifications faites directement dans l\'annuaire, sans passer par ARC. Les écritures d\'ARC et les rattrapages ne sont pas des écarts.'),
+    table(columns, drifts, 'Aucun écart constaté.'));
+}
+
 const countOf = (service, path) => async () => (await api(service, 'GET', path)).length;
 const sumOf = (...counts) => async () => (await Promise.all(counts.map((count) => count()))).reduce((a, b) => a + b, 0);
 
@@ -1899,6 +1925,7 @@ const VIEWS = [
   { id: 'teams', group: 'organization', label: 'Équipes', render: teamsView, visible: canReadAll, count: countOf('im', '/teams') },
   { id: 'roles', group: 'access', label: 'Rôles', render: rolesView, visible: canReadAll, count: countOf('im', '/roles') },
   { id: 'activities', group: 'access', label: 'Activités', render: activitiesView, visible: canReadAll, count: countOf('im', '/activities') },
+  { id: 'drifts', group: 'access', label: 'Écarts', render: driftsView, visible: canReadAll, count: countOf('im', '/drifts') },
   { id: 'directories', group: 'settings', label: 'Annuaires', render: directoriesView, visible: canReadAll, count: countOf('im', '/directories') },
   { id: 'types', group: 'settings', label: 'Types', render: typesView, visible: canReadAll, count: sumOf(countOf('pm', '/account-types'), countOf('im', '/account-types'), countOf('im', '/contract-types')) },
   { id: 'guide', group: 'help', label: 'Guides', render: guideView, visible: () => true },
