@@ -499,7 +499,7 @@ function profilesPanel(product) {
     h('h3', {}, tr('Profils de {product}', { product: product.name })),
     table(
       [
-        { label: 'Profil', cell: (x) => x.name, mono: true },
+        { label: 'Profil', cell: (x) => (x.adopted ? h('span', {}, h('span', { class: 'mono' }, x.name), ' ', h('span', { class: 'badge', title: tr('Groupe créé hors ARC, rattaché au produit : aucun ordre de création, le groupe est conservé à la suppression du profil.') }, tr('adopté'))) : x.name), mono: false },
         { label: 'Périmètre', cell: (x) => x.scope || '' },
         { label: 'Annuaire', cell: (x) => x.directory || '\u2014', mono: true },
         { label: 'Début', cell: (x) => x.startDate || '—' },
@@ -509,7 +509,7 @@ function profilesPanel(product) {
           label: '',
           cell: (x) =>
             h('div', { class: 'actions' },
-              h('button', { type: 'button', class: 'secondary', onclick: () => datesEditor('pm', `${base(x)}/dates`, tr('Dates du profil {name}', { name: x.name }), x) }, 'Dates'),
+              !x.adopted && h('button', { type: 'button', class: 'secondary', onclick: () => datesEditor('pm', `${base(x)}/dates`, tr('Dates du profil {name}', { name: x.name }), x) }, 'Dates'),
               hasPending(x) && pendingButton('pm', base(x), tr('Annuler l\'ordre planifié du profil {name} ?', { name: x.name })),
               h('button', {
                 type: 'button',
@@ -1273,8 +1273,9 @@ function entitlementPicker(known, current, add) {
   });
 }
 
-/** Modale de création ou de modification (si `existing`) d'un rôle. */
-function roleModal(existing, known, userTypes = []) {
+/** Modale de création ou de modification (si `existing`) d'un rôle ; `preset` préremplit une création. */
+function roleModal(existing, known, userTypes = [], preset) {
+  const base = existing || preset;
   const accountType = h('select', { name: 'accountType' },
     h('option', { value: '' }, 'Aucun (précisé à chaque délivrance)'),
     userTypes.map((t) => h('option', { value: t.name, selected: Boolean(existing) && existing.accountType === t.name }, t.directory ? `${t.name} (${t.directory})` : t.name)));
@@ -1285,10 +1286,10 @@ function roleModal(existing, known, userTypes = []) {
     h('label', {}, 'Activation y jours avant (≤ x, défaut x)', days('enableLeadDays', lc.enableLeadDays)),
     h('label', {}, 'Désactivation a jours après la fin', days('disableDelayDays', lc.disableDelayDays)),
     h('label', {}, 'Suppression b jours après la fin (≥ a)', days('deleteDelayDays', lc.deleteDelayDays)));
-  const scope = h('select', { name: 'scope' }, SCOPES.map((s) => h('option', { value: s, selected: s === (existing ? existing.scope : 'TIER2') }, SCOPE_LABELS[s])));
+  const scope = h('select', { name: 'scope' }, SCOPES.map((s) => h('option', { value: s, selected: s === (base ? base.scope : 'TIER2') }, SCOPE_LABELS[s])));
   const entitlements = itemsEditor({
     label: 'Habilitations',
-    items: existing ? existing.entitlements || [] : [],
+    items: base ? base.entitlements || [] : [],
     columns: [{ label: 'Système', cell: (e) => e.system, mono: true }, { label: 'Nom', cell: (e) => e.name, mono: true }],
     addLabel: '+ Ajouter une habilitation',
     empty: 'Aucune habilitation : ajoutez-en au moins une pour que le rôle délivre un droit.',
@@ -1297,9 +1298,9 @@ function roleModal(existing, known, userTypes = []) {
   const { footer, fail, reset } = modalFooter(existing ? 'Enregistrer' : 'Créer le rôle', () => modal);
   const form = h('form', {},
     h('div', { class: 'form-grid' },
-      h('label', {}, 'Nom', h('input', { name: 'name', value: existing ? existing.name : '', required: true, disabled: Boolean(existing), pattern: '[a-z0-9][a-z0-9._-]*', title: 'minuscules, chiffres, point, tiret et souligné' })),
+      h('label', {}, 'Nom', h('input', { name: 'name', value: base ? base.name : '', required: true, disabled: Boolean(existing), pattern: '[a-z0-9][a-z0-9._-]*', title: 'minuscules, chiffres, point, tiret et souligné' })),
       h('label', {}, 'Périmètre', scope)),
-    h('label', {}, 'Description', h('input', { name: 'description', value: existing ? existing.description || '' : '' })),
+    h('label', {}, 'Description', h('input', { name: 'description', value: base ? base.description || '' : '' })),
     h('label', {}, 'Compte délivré (type de compte, donc annuaire cible)', accountType),
     h('p', { class: 'empty' }, 'Qui reçoit ce rôle obtient le compte de ce type s\'il ne l\'a pas. Quand plus aucun rôle ne lui donne ce compte, il est désactivé puis supprimé selon la règle ci-dessous (jours calendaires, vide = défaut : x = 0, y = x, b = 0, a = b).'),
     lifecycle,
@@ -1340,9 +1341,13 @@ function lifecycleText(lc) {
 }
 
 async function rolesView() {
-  const [roles, allTypes] = await Promise.all([api('im', 'GET', '/roles'), api('im', 'GET', '/account-types')]);
+  const [roles, allTypes, groups] = await Promise.all([
+    api('im', 'GET', '/roles'),
+    api('im', 'GET', '/account-types'),
+    api('im', 'GET', '/entitlements').catch(() => []),
+  ]);
   const userTypes = allTypes.filter((t) => t.kind === 'USER');
-  const known = roles.flatMap((r) => r.entitlements || []);
+  const known = [...roles.flatMap((r) => r.entitlements || []), ...groups];
   const columns = [
     { label: 'Nom', cell: (r) => r.name, mono: true },
     { label: 'Description', cell: (r) => r.description || '' },
@@ -1887,8 +1892,118 @@ const DRIFT_KINDS = {
   REMOVED_MEMBERSHIP: 'Appartenance retirée hors ARC',
 };
 
+/** Nom de rôle proposé pour un groupe : minuscules, chiffres, point, tiret et souligné. */
+const roleNameFor = (group) => String(group).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[^a-z0-9]+/, '');
+
+/** Ouvre la création d'un rôle délivrant le groupe `entitlement` ({ system, name }), avec le profil comme base. */
+async function createRoleFrom(entitlement, description, scope) {
+  const [roles, allTypes, groups] = await Promise.all([
+    api('im', 'GET', '/roles'),
+    api('im', 'GET', '/account-types'),
+    api('im', 'GET', '/entitlements').catch(() => []),
+  ]);
+  const known = [...roles.flatMap((r) => r.entitlements || []), ...groups];
+  roleModal(undefined, known, allTypes.filter((t) => t.kind === 'USER'), {
+    name: roleNameFor(entitlement.name),
+    description: description || '',
+    scope: scope || 'TIER2',
+    entitlements: [{ system: entitlement.system, name: entitlement.name }],
+  });
+}
+
+/**
+ * Traite un groupe orphelin : rattaché à un produit (il devient un profil « adopté » du produit, sans ordre de
+ * création) ou déclaré transverse (entité de l'entreprise sans produit). Option : créer ensuite un rôle (administrateur).
+ */
+async function treatModal(drift) {
+  let products;
+  try {
+    products = await api('pm', 'GET', '/products');
+  } catch (error) {
+    if (session) show(error.message);
+    return;
+  }
+  const kind = h('select', { name: 'kind' },
+    h('option', { value: 'PRODUCT' }, 'Rattacher à un produit (il devient un profil du produit)'),
+    h('option', { value: 'TRANSVERSAL' }, 'Entité transverse de l\'entreprise (sans produit)'));
+  const product = h('select', { name: 'product' }, products.map((p) => h('option', { value: p.name }, p.name)));
+  const scope = h('select', { name: 'scope' }, SCOPES.map((s) => h('option', { value: s, selected: s === 'TIER2' }, SCOPE_LABELS[s])));
+  const productFields = h('div', { class: 'form-grid' },
+    h('label', {}, 'Produit', product),
+    h('label', {}, 'Périmètre du profil', scope));
+  const description = h('input', { name: 'description', maxlength: '500' });
+  const withRole = h('input', { type: 'checkbox', name: 'withRole' });
+  const refresh = () => { productFields.hidden = kind.value !== 'PRODUCT'; };
+  kind.addEventListener('change', refresh);
+  refresh();
+  const { footer, fail, reset } = modalFooter('Traiter', () => modal);
+  const form = h('form', {},
+    h('p', {}, tr('Groupe {name} sur {system}.', { name: drift.entitlement, system: drift.system })),
+    h('label', {}, 'Traitement', kind),
+    products.length === 0 && h('p', { class: 'empty' }, 'Aucun produit : créez d\'abord un produit pour y rattacher ce groupe.'),
+    productFields,
+    h('label', {}, 'Description', description),
+    h('p', { class: 'empty' }, 'Rattaché à un produit, le groupe est conservé tel quel dans l\'annuaire : aucun ordre de création n\'est émis et sa suppression du profil ne le supprime pas. Il consomme le quota de groupes du produit.'),
+    isAdmin() && h('label', { class: 'check' }, withRole, ' ', tr('Créer ensuite un rôle délivrant ce groupe')),
+    footer);
+  const modal = openModal('Traiter un groupe orphelin', form);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    reset();
+    const treatment = kind.value;
+    if (treatment === 'PRODUCT' && !product.value) return fail('Choisissez un produit.');
+    const done = await run(async () => {
+      if (treatment === 'PRODUCT') {
+        await api('pm', 'POST', `/products/${encodeURIComponent(product.value)}/profiles/adopt`, {
+          name: drift.entitlement,
+          description: description.value.trim(),
+          scope: scope.value,
+          directory: drift.system,
+        });
+      }
+      await api('im', 'PUT', '/entitlements/treatment', {
+        system: drift.system,
+        name: drift.entitlement,
+        treatment,
+        ...(treatment === 'PRODUCT' ? { product: product.value } : {}),
+      });
+    }, treatment === 'PRODUCT' ? 'Groupe rattaché au produit.' : 'Groupe déclaré transverse.', fail);
+    if (!done) return;
+    modal.close();
+    if (isAdmin() && withRole.checked) {
+      await createRoleFrom({ system: drift.system, name: drift.entitlement }, description.value.trim(), treatment === 'PRODUCT' ? scope.value : 'TIER2');
+    }
+  });
+}
+
+/** Groupes déjà traités : rattachés à un produit ou transverses ; on peut en tirer un rôle ou annuler le traitement. */
+function treatedPanel(groups) {
+  const columns = [
+    { label: 'Système', cell: (g) => g.system, mono: true },
+    { label: 'Groupe', cell: (g) => g.name, mono: true },
+    { label: 'Traitement', cell: (g) => h('span', { class: 'badge' }, g.treatment === 'PRODUCT' ? tr('Produit {product}', { product: g.product }) : tr('Transverse')) },
+    { label: 'Traité le', cell: (g) => String(g.treatedAt || '').slice(0, 16).replace('T', ' ') },
+    {
+      label: '',
+      cell: (g) => h('div', { class: 'actions' },
+        isAdmin() && h('button', { type: 'button', class: 'secondary', onclick: () => createRoleFrom({ system: g.system, name: g.name }, '', 'TIER2') }, 'Créer un rôle'),
+        canWrite() && h('button', {
+          type: 'button',
+          class: 'danger',
+          onclick: confirmThen(
+            tr('Annuler le traitement du groupe {name} ? Il redevient un écart. Le profil créé sur le produit n\'est pas supprimé.', { name: g.name }),
+            () => run(() => api('im', 'DELETE', `/entitlements/treatment?system=${encodeURIComponent(g.system)}&name=${encodeURIComponent(g.name)}`), 'Traitement annulé.')),
+        }, 'Annuler le traitement')),
+    },
+  ];
+  return [h('h3', {}, 'Groupes traités'), table(columns, groups, 'Aucun groupe traité.')];
+}
+
 async function driftsView() {
-  const drifts = await api('im', 'GET', '/drifts');
+  const [drifts, entitlements] = await Promise.all([
+    api('im', 'GET', '/drifts'),
+    api('im', 'GET', '/entitlements').catch(() => []),
+  ]);
   const columns = [
     { label: 'Écart', cell: (d) => h('span', { class: 'badge warn' }, tr(DRIFT_KINDS[d.kind] || d.kind)) },
     { label: 'Système', cell: (d) => d.system || '\u2014', mono: true },
@@ -1898,11 +2013,18 @@ async function driftsView() {
     { label: 'Rôles', cell: (d) => (d.roles && d.roles.length ? h('div', { class: 'chips' }, d.roles.map((r) => h('span', { class: 'chip' }, r))) : '\u2014') },
     { label: 'Origine', cell: (d) => (d.origin ? h('span', { class: 'badge' }, d.origin) : tr('inconnue')) },
     { label: 'Détecté', cell: (d) => String(d.detectedAt || '').slice(0, 16).replace('T', ' ') },
+    {
+      label: '',
+      cell: (d) => d.kind === 'UNMANAGED_ENTITLEMENT' && canWrite() && h('button', { type: 'button', onclick: () => treatModal(d) }, 'Traiter'),
+    },
   ];
+  const treated = entitlements.filter((g) => g.treatment);
   render(
     h('h2', {}, 'Écarts'),
     h('p', { class: 'lead' }, 'Modifications faites directement dans l\'annuaire, sans passer par ARC. Les écritures d\'ARC et les rattrapages ne sont pas des écarts.'),
-    table(columns, drifts, 'Aucun écart constaté.'));
+    h('p', { class: 'empty' }, 'Un groupe créé hors ARC se traite : rattachez-le à un produit (il devient un profil) ou déclarez-le transverse, puis créez au besoin un rôle à partir de lui.'),
+    table(columns, drifts, 'Aucun écart constaté.'),
+    treated.length > 0 && treatedPanel(treated));
 }
 
 const countOf = (service, path) => async () => (await api(service, 'GET', path)).length;

@@ -33,6 +33,7 @@ const GUIDES = [
         title: 'Traiter les écarts avec l\'annuaire',
         steps: [
           { text: "Passez en revue les écarts : groupes et appartenances modifiés directement dans l'annuaire. Corrigez dans l'annuaire ou dans ARC pour les résorber.", view: 'drifts' },
+          "Traitez les groupes orphelins : rattachez-les à un produit (profil) ou déclarez-les transverses, puis créez un rôle à partir du profil.",
         ],
       },
       {
